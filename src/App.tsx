@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   Map,
   PawPrint,
@@ -31,13 +32,22 @@ import {
   INITIAL_USER,
 } from './data/mockData';
 import { VizinhoLogo } from './components/VizinhoLogo';
-import { NeighborhoodMap } from './components/NeighborhoodMap';
+import { GeolocationStatus, NeighborhoodMap } from './components/NeighborhoodMap';
 import { AlertCard } from './components/AlertCard';
 import { CreateAlertModal } from './components/CreateAlertModal';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
 import { ProfileView } from './components/ProfileView';
+import {
+  DEFAULT_CENTER,
+  fuzzPublicLocation,
+  haversineMeters,
+  LatLngPoint,
+  offsetLatLng,
+} from './utils/geo';
+
+const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 
 const STORAGE_KEYS = {
   alerts: 'vizinho_alerts_v1',
@@ -101,12 +111,136 @@ export default function App() {
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  // Device Geolocation & Google Maps quota state
+  const [mapCenter, setMapCenter] = useState<LatLngPoint>(DEFAULT_CENTER);
+  const [locationStatus, setLocationStatus] = useState<GeolocationStatus>('idle');
+  const [accuracyMeters, setAccuracyMeters] = useState<number | null>(null);
+  const [fitVersion, setFitVersion] = useState(0);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const reanchoredRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 3000);
-  };
+  }, []);
+
+  const locationLabel =
+    locationStatus === 'granted' ? 'Sua região (GPS)' : profile.neighborhood;
+
+  const requestDeviceLocation = useCallback(
+    (showFeedback = true) => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setLocationStatus('unavailable');
+        if (showFeedback) {
+          showToast('Geolocalização indisponível neste dispositivo.');
+        }
+        return;
+      }
+
+      setLocationStatus('locating');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const rawPoint: LatLngPoint = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          };
+          // Slightly fuzz center (~110m) so the map frames the user's general radius privately
+          const approxCenter = fuzzPublicLocation(rawPoint);
+          setMapCenter(approxCenter);
+          setAccuracyMeters(pos.coords.accuracy);
+          setLocationStatus('granted');
+          setFitVersion((v) => v + 1);
+
+          // If the user is far (> 5 km) from the demo Vila Madalena center,
+          // re-anchor initial mock alerts/pets relative to the user's real area once
+          // so the map radius immediately shows realistic nearby examples.
+          const distFromDefault = haversineMeters(rawPoint, DEFAULT_CENTER);
+          if (distFromDefault > 5000 && !reanchoredRef.current) {
+            reanchoredRef.current = true;
+            setAlerts((prev) =>
+              prev.map((a) => {
+                if (!a.id.startsWith('alt-')) return a;
+                const dLat = a.location.lat - DEFAULT_CENTER.lat;
+                const dLng = a.location.lng - DEFAULT_CENTER.lng;
+                const shifted: LatLngPoint = {
+                  lat: Number((approxCenter.lat + dLat).toFixed(6)),
+                  lng: Number((approxCenter.lng + dLng).toFixed(6)),
+                };
+                return {
+                  ...a,
+                  location: { ...a.location, ...shifted },
+                  distanceMeters: haversineMeters(approxCenter, shifted),
+                };
+              })
+            );
+            setPets((prev) =>
+              prev.map((p) => {
+                if (!p.id.startsWith('pet-')) return p;
+                const dLat = p.location.lat - DEFAULT_CENTER.lat;
+                const dLng = p.location.lng - DEFAULT_CENTER.lng;
+                const shifted: LatLngPoint = {
+                  lat: Number((approxCenter.lat + dLat).toFixed(6)),
+                  lng: Number((approxCenter.lng + dLng).toFixed(6)),
+                };
+                return {
+                  ...p,
+                  location: { ...p.location, ...shifted },
+                  distanceMeters: haversineMeters(approxCenter, shifted),
+                };
+              })
+            );
+          } else {
+            setAlerts((prev) =>
+              prev.map((a) => ({
+                ...a,
+                distanceMeters: haversineMeters(approxCenter, {
+                  lat: a.location.lat,
+                  lng: a.location.lng,
+                }),
+              }))
+            );
+          }
+
+          if (showFeedback) {
+            showToast('Mapa ajustado ao raio da sua localização atual.');
+          }
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            setLocationStatus('denied');
+            if (showFeedback) {
+              showToast('Permita o acesso ao GPS para centralizar no seu raio.');
+            }
+          } else {
+            setLocationStatus('unavailable');
+            if (showFeedback) {
+              showToast('Não foi possível obter o GPS agora. Usando área padrão.');
+            }
+          }
+        },
+        {
+          enableHighAccuracy: false,
+          timeout: 10000,
+          maximumAge: 60000,
+        }
+      );
+    },
+    [showToast]
+  );
+
+  // Automatically ask for device location once when opening the app
+  useEffect(() => {
+    requestDeviceLocation(false);
+  }, [requestDeviceLocation]);
+
+  // Listen for Google Maps quota/auth errors (Case A demo key defense)
+  useEffect(() => {
+    const handleQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
+  }, []);
 
   // Sync Tailwind v4 .dark class on <html>
   useEffect(() => {
@@ -247,6 +381,7 @@ export default function App() {
 
   const handleTriggerSos = () => {
     const sosId = `sos-${Date.now()}`;
+    const sosPos = offsetLatLng(mapCenter, 20, 15);
     const sosAlert: AlertItem = {
       id: sosId,
       category: 'seguranca',
@@ -254,15 +389,15 @@ export default function App() {
       title: 'Pedido de SOS enviado pela sua região',
       description:
         'Alerta prioritário disparado via botão de pânico (2s). Vizinhos no raio e contatos de emergência foram notificados com localização aproximada.',
-      streetName: profile.baseStreet,
-      neighborhood: profile.neighborhood,
+      streetName: locationStatus === 'granted' ? 'Sua área aproximada (GPS)' : profile.baseStreet,
+      neighborhood: locationLabel,
       distanceMeters: 20,
       createdAt: new Date().toISOString(),
       status: 'ativo',
       isSos: true,
       authorName: `${profile.name.split(' ')[0]} (você)`,
       authorInitials: profile.initials,
-      location: { x: 50, y: 48, lat: -23.5558, lng: -46.692 },
+      location: { x: 50, y: 48, lat: sosPos.lat, lng: sosPos.lng },
       confirmations: 1,
       stillActiveVotes: 1,
       resolvedVotes: 0,
@@ -344,8 +479,30 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
-      {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
+    <APIProvider
+      apiKey={MAPS_API_KEY}
+      language="pt-BR"
+      region="BR"
+      libraries={['marker']}
+    >
+      <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
+        {quotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
       <header className="sticky top-0 z-40 h-14 sm:h-16 bg-white/90 dark:bg-[#161719]/90 backdrop-blur-md border-b border-slate-200/75 dark:border-white/8">
         <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
@@ -459,15 +616,21 @@ export default function App() {
             {/* Hybrid Map + Feed Layout */}
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-5 items-stretch">
               {/* Interactive Map Column */}
-              <div className="lg:sticky lg:top-20 h-[330px] sm:h-[400px] lg:h-[calc(100vh-12rem)] min-h-[320px]">
+              <div className="lg:sticky lg:top-20 h-[350px] sm:h-[420px] lg:h-[calc(100vh-12rem)] min-h-[340px]">
                 <NeighborhoodMap
                   alerts={filteredAlerts}
+                  center={mapCenter}
                   radiusMeters={profile.radiusMeters}
+                  locationStatus={locationStatus}
+                  accuracyMeters={accuracyMeters}
+                  locationLabel={locationLabel}
+                  onRequestLocation={() => requestDeviceLocation(true)}
                   selectedAlertId={selectedAlertId}
                   onSelectAlert={setSelectedAlertId}
                   onVoteAlert={handleVoteAlert}
                   isDark={isDark}
                   activeSos={Boolean(activeSosAlertId)}
+                  fitVersion={fitVersion}
                   className="w-full h-full"
                 />
               </div>
@@ -691,7 +854,8 @@ export default function App() {
         authorName={`${profile.name.split(' ')[0]} (você)`}
         authorInitials={profile.initials}
         defaultStreet={profile.baseStreet}
-        neighborhood={profile.neighborhood}
+        neighborhood={locationLabel}
+        userCenter={mapCenter}
         onClose={() => setCreateOpen(false)}
         onPublishAlert={handlePublishAlert}
       />
@@ -702,7 +866,7 @@ export default function App() {
         onClose={() => setSosModalOpen(false)}
         onResolve={handleResolveSos}
         radiusMeters={profile.radiusMeters}
-        streetName={profile.baseStreet}
+        streetName={locationStatus === 'granted' ? 'Sua área aproximada (GPS)' : profile.baseStreet}
       />
 
       {/* Toast Feedback */}
@@ -712,6 +876,7 @@ export default function App() {
           <span>{toast}</span>
         </div>
       )}
-    </div>
+      </div>
+    </APIProvider>
   );
 }

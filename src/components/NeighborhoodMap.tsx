@@ -1,4 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Map as GoogleMap,
+  AdvancedMarker,
+  useMap,
+} from '@vis.gl/react-google-maps';
 import {
   LocateFixed,
   Minus,
@@ -7,6 +12,7 @@ import {
   CheckCircle2,
   MapPin,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import {
   AlertItem,
@@ -20,378 +26,390 @@ import {
   formatRelativeTime,
   getStatusLabel,
 } from '../utils/formatters';
+import { getRadiusBoundsLiteral, LatLngPoint } from '../utils/geo';
+
+export type GeolocationStatus =
+  | 'idle'
+  | 'locating'
+  | 'granted'
+  | 'denied'
+  | 'unavailable';
 
 interface NeighborhoodMapProps {
   alerts: AlertItem[];
+  center: LatLngPoint;
   radiusMeters: MonitoringRadius;
+  locationStatus: GeolocationStatus;
+  accuracyMeters: number | null;
+  locationLabel: string;
+  onRequestLocation: () => void;
   selectedAlertId: string | null;
   onSelectAlert: (id: string | null) => void;
   onVoteAlert: (id: string, vote: 'confirm' | 'active' | 'resolved' | 'false') => void;
   isDark: boolean;
   activeSos: boolean;
+  fitVersion: number;
   className?: string;
 }
 
-const USER_POS = { x: 50, y: 48 };
+const RadiusCircleOverlay: React.FC<{
+  center: LatLngPoint;
+  radiusMeters: MonitoringRadius;
+  activeSos: boolean;
+  isDark: boolean;
+  fitVersion: number;
+}> = ({ center, radiusMeters, activeSos, isDark, fitVersion }) => {
+  const map = useMap();
+  const circleRef = useRef<google.maps.Circle | null>(null);
+  const sosCircleRef = useRef<google.maps.Circle | null>(null);
+
+  const centerLat = center.lat;
+  const centerLng = center.lng;
+
+  // Create and maintain the monitoring radius circle imperatively via useRef
+  useEffect(() => {
+    if (!map) return;
+
+    const strokeColor = activeSos ? '#EF4444' : isDark ? '#2DD4BF' : '#0F766E';
+    const fillColor = activeSos ? '#EF4444' : '#0F766E';
+
+    if (!circleRef.current) {
+      circleRef.current = new google.maps.Circle({
+        map,
+        center: { lat: centerLat, lng: centerLng },
+        radius: radiusMeters,
+        strokeColor,
+        strokeOpacity: activeSos ? 0.85 : 0.65,
+        strokeWeight: activeSos ? 2.5 : 2,
+        fillColor,
+        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.08,
+        clickable: false,
+      });
+    } else {
+      circleRef.current.setOptions({
+        map,
+        center: { lat: centerLat, lng: centerLng },
+        radius: radiusMeters,
+        strokeColor,
+        strokeOpacity: activeSos ? 0.85 : 0.65,
+        strokeWeight: activeSos ? 2.5 : 2,
+        fillColor,
+        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.08,
+      });
+    }
+
+    // Secondary inner privacy halo (~120m general area instead of exact house point)
+    if (!sosCircleRef.current) {
+      sosCircleRef.current = new google.maps.Circle({
+        map,
+        center: { lat: centerLat, lng: centerLng },
+        radius: 120,
+        strokeColor: activeSos ? '#EF4444' : '#0F766E',
+        strokeOpacity: 0.35,
+        strokeWeight: 1,
+        fillColor: activeSos ? '#EF4444' : '#0F766E',
+        fillOpacity: activeSos ? 0.22 : 0.16,
+        clickable: false,
+      });
+    } else {
+      sosCircleRef.current.setOptions({
+        map,
+        center: { lat: centerLat, lng: centerLng },
+        strokeColor: activeSos ? '#EF4444' : '#0F766E',
+        fillColor: activeSos ? '#EF4444' : '#0F766E',
+        fillOpacity: activeSos ? 0.22 : 0.16,
+      });
+    }
+  }, [map, centerLat, centerLng, radiusMeters, activeSos, isDark]);
+
+  // Cleanup circles on unmount only
+  useEffect(() => {
+    return () => {
+      if (circleRef.current) {
+        circleRef.current.setMap(null);
+        circleRef.current = null;
+      }
+      if (sosCircleRef.current) {
+        sosCircleRef.current.setMap(null);
+        sosCircleRef.current = null;
+      }
+    };
+  }, []);
+
+  // Automatically fit the viewport to the user's general monitoring radius
+  useEffect(() => {
+    if (!map) return;
+    const bounds = getRadiusBoundsLiteral(
+      { lat: centerLat, lng: centerLng },
+      radiusMeters
+    );
+    map.fitBounds(bounds, { top: 56, right: 56, bottom: 56, left: 40 });
+  }, [map, centerLat, centerLng, radiusMeters, fitVersion]);
+
+  return null;
+};
+
+const MapControlsBinder: React.FC<{
+  onZoomIn: React.MutableRefObject<() => void>;
+  onZoomOut: React.MutableRefObject<() => void>;
+  selectedAlert: AlertItem | null;
+}> = ({ onZoomIn, onZoomOut, selectedAlert }) => {
+  const map = useMap();
+
+  useEffect(() => {
+    onZoomIn.current = () => {
+      if (!map) return;
+      const current = map.getZoom() ?? 14;
+      map.setZoom(Math.min(20, current + 1));
+    };
+    onZoomOut.current = () => {
+      if (!map) return;
+      const current = map.getZoom() ?? 14;
+      map.setZoom(Math.max(10, current - 1));
+    };
+  }, [map, onZoomIn, onZoomOut]);
+
+  // Smoothly pan to selected pin when selected from feed
+  const selId = selectedAlert?.id ?? null;
+  const selLat = selectedAlert?.location.lat ?? null;
+  const selLng = selectedAlert?.location.lng ?? null;
+
+  useEffect(() => {
+    if (!map || !selId || selLat === null || selLng === null) return;
+    map.panTo({ lat: selLat, lng: selLng });
+  }, [map, selId, selLat, selLng]);
+
+  return null;
+};
 
 export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
   alerts,
+  center,
   radiusMeters,
+  locationStatus,
+  accuracyMeters,
+  locationLabel,
+  onRequestLocation,
   selectedAlertId,
   onSelectAlert,
   onVoteAlert,
   isDark,
   activeSos,
+  fitVersion,
   className = '',
 }) => {
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null
-  );
-  const [isDragging, setIsDragging] = useState(false);
+  const zoomInRef = useRef<() => void>(() => {});
+  const zoomOutRef = useRef<() => void>(() => {});
+  const [mapLoadError, setMapLoadError] = useState(false);
 
   const selectedAlert = useMemo(
     () => alerts.find((a) => a.id === selectedAlertId) ?? null,
     [alerts, selectedAlertId]
   );
 
-  // Visual radius percentage for the SVG circle matching 500m / 1km / 3km
-  const radiusPercent = radiusMeters === 500 ? 19 : radiusMeters === 1000 ? 31 : 46;
+  const hasApiKey = Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
-    };
-    setIsDragging(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    const maxOffset = 140 * zoom;
-    setPan({
-      x: Math.max(-maxOffset, Math.min(maxOffset, dragRef.current.origX + dx)),
-      y: Math.max(-maxOffset, Math.min(maxOffset, dragRef.current.origY + dy)),
-    });
-  };
-
-  const handlePointerUp = () => {
-    dragRef.current = null;
-    setIsDragging(false);
-  };
-
-  const handleZoomIn = () => setZoom((z) => Math.min(1.8, Number((z + 0.2).toFixed(2))));
-  const handleZoomOut = () => setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))));
-  const handleRecenter = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
-
-  const mapColors = isDark
-    ? {
-        bg: '#191C20',
-        block: '#22262C',
-        park: '#1C2B25',
-        parkStroke: '#233B31',
-        minorRoad: '#2D323A',
-        majorRoad: '#383E48',
-        avenue: '#434A56',
-        roadLabel: '#7A8391',
-        water: '#1B2836',
-      }
-    : {
-        bg: '#EAECEF',
-        block: '#F4F5F7',
-        park: '#D8ECDF',
-        parkStroke: '#C1DFCC',
-        minorRoad: '#FFFFFF',
-        majorRoad: '#FFFFFF',
-        avenue: '#FFF7E8',
-        roadLabel: '#6B7280',
-        water: '#CBE2F5',
-      };
+  useEffect(() => {
+    const onQuota = () => setMapLoadError(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
 
   return (
     <div
-      className={`relative overflow-hidden select-none rounded-2xl border border-slate-200/80 dark:border-white/10 ${className}`}
-      style={{ backgroundColor: mapColors.bg }}
+      className={`relative overflow-hidden select-none rounded-2xl border border-slate-200/80 dark:border-white/10 bg-[#EAECEF] dark:bg-[#191C20] ${className}`}
       aria-label="Mapa interativo da vizinhança"
     >
-      {/* Draggable / Zoomable Map Stage */}
-      <div
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onClick={(e) => {
-          if ((e.target as HTMLElement).dataset.mapBg === 'true') {
-            onSelectAlert(null);
-          }
-        }}
-        className={`relative w-full h-full touch-none ${
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
-      >
-        <div
-          className="absolute inset-0 transition-transform duration-150 ease-out origin-center"
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          }}
-        >
-          {/* Cartographic SVG Layer (Apple Maps calm palette) */}
-          <svg
-            viewBox="0 0 1000 720"
-            preserveAspectRatio="xMidYMid slice"
-            className="w-full h-full pointer-events-none"
-            data-map-bg="true"
+      {hasApiKey && !mapLoadError ? (
+        <div className="w-full h-full">
+          <GoogleMap
+            mapId="DEMO_MAP_ID"
+            defaultCenter={center}
+            defaultZoom={radiusMeters === 500 ? 15 : radiusMeters === 1000 ? 14 : 13}
+            gestureHandling="greedy"
+            disableDefaultUI
+            clickableIcons={false}
+            colorScheme={isDark ? 'DARK' : 'LIGHT'}
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            onClick={() => onSelectAlert(null)}
+            style={{ width: '100%', height: '100%' }}
           >
-            {/* Urban City Blocks */}
-            <rect width="1000" height="720" fill={mapColors.bg} />
-            <g fill={mapColors.block}>
-              <rect x="60" y="55" width="145" height="90" rx="8" />
-              <rect x="235" y="45" width="160" height="100" rx="8" />
-              <rect x="425" y="50" width="175" height="95" rx="8" />
-              <rect x="630" y="45" width="150" height="110" rx="8" />
-              <rect x="810" y="60" width="140" height="95" rx="8" />
-
-              <rect x="55" y="185" width="150" height="115" rx="8" />
-              <rect x="240" y="180" width="155" height="120" rx="8" />
-              <rect x="430" y="180" width="165" height="125" rx="8" />
-              <rect x="630" y="188" width="148" height="110" rx="8" />
-              <rect x="808" y="192" width="145" height="118" rx="8" />
-
-              <rect x="65" y="340" width="140" height="110" rx="8" />
-              <rect x="238" y="338" width="160" height="112" rx="8" />
-              <rect x="432" y="342" width="168" height="116" rx="8" />
-              <rect x="632" y="336" width="150" height="118" rx="8" />
-              <rect x="812" y="345" width="140" height="108" rx="8" />
-
-              <rect x="58" y="490" width="148" height="125" rx="8" />
-              <rect x="242" y="488" width="156" height="122" rx="8" />
-              <rect x="432" y="492" width="164" height="130" rx="8" />
-              <rect x="628" y="490" width="154" height="126" rx="8" />
-              <rect x="810" y="488" width="142" height="128" rx="8" />
-            </g>
-
-            {/* Parks & Plazas */}
-            <path
-              d="M 248 192 C 295 186, 360 194, 380 225 C 392 246, 380 282, 336 290 C 290 296, 250 282, 246 250 Z"
-              fill={mapColors.park}
-              stroke={mapColors.parkStroke}
-              strokeWidth="2"
-            />
-            <path
-              d="M 738 498 C 770 492, 840 498, 868 532 C 886 555, 868 594, 822 602 C 778 608, 740 582, 738 548 Z"
-              fill={mapColors.park}
-              stroke={mapColors.parkStroke}
-              strokeWidth="2"
-            />
-            <circle cx="485" cy="306" r="24" fill={mapColors.park} stroke={mapColors.parkStroke} strokeWidth="2" />
-
-            {/* Subtle stream / canal corner */}
-            <path
-              d="M -20 675 Q 240 620 520 665 T 1040 615"
-              fill="none"
-              stroke={mapColors.water}
-              strokeWidth="24"
-              strokeLinecap="round"
+            <RadiusCircleOverlay
+              center={center}
+              radiusMeters={radiusMeters}
+              activeSos={activeSos}
+              isDark={isDark}
+              fitVersion={fitVersion}
             />
 
-            {/* Secondary Street Network */}
-            <g fill="none" stroke={mapColors.minorRoad} strokeWidth="10" strokeLinecap="round">
-              <path d="M 0 165 L 1000 160" />
-              <path d="M 0 320 L 1000 315" />
-              <path d="M 0 472 L 1000 468" />
-              <path d="M 220 0 L 216 720" />
-              <path d="M 412 0 L 414 720" />
-              <path d="M 612 0 L 610 720" />
-              <path d="M 795 0 L 798 720" />
-            </g>
-
-            {/* Primary Diagonal Neighborhood Streets */}
-            <g fill="none" stroke={mapColors.majorRoad} strokeWidth="14" strokeLinecap="round">
-              <path d="M 40 60 C 260 220, 560 410, 960 660" />
-              <path d="M 920 40 C 700 220, 480 430, 120 670" />
-            </g>
-
-            {/* Main Avenue */}
-            <path
-              d="M -10 470 Q 320 450 610 468 T 1020 455"
-              fill="none"
-              stroke={mapColors.avenue}
-              strokeWidth="18"
+            <MapControlsBinder
+              onZoomIn={zoomInRef}
+              onZoomOut={zoomOutRef}
+              selectedAlert={selectedAlert}
             />
 
-            {/* Calm Street Labels */}
-            <g
-              fill={mapColors.roadLabel}
-              fontSize="12"
-              fontFamily="DM Sans, sans-serif"
-              fontWeight="500"
-              letterSpacing="0.02em"
+            {/* User general-area marker (privacy-safe) */}
+            <AdvancedMarker
+              position={center}
+              title="Sua área geral (número da casa oculto)"
+              zIndex={40}
             >
-              <text x="435" y="156">Rua Fidalga</text>
-              <text x="438" y="311">Rua Harmonia</text>
-              <text x="112" y="466">Rua Girassol</text>
-              <text x="642" y="463">Rua Fradique Coutinho</text>
-              <text x="448" y="608">Rua Mourato Coelho</text>
-              <text x="622" y="268" transform="rotate(-38 622 268)">Rua Aspicuelta</text>
-              <text x="275" y="250" textAnchor="middle">Praça das Árvores</text>
-              <text x="802" y="556" textAnchor="middle">Pç. Benedito</text>
-              <text x="260" y="395">Rua Purpurina</text>
-              <text x="72" y="260">Rua Wisard</text>
-            </g>
-          </svg>
-
-          {/* Monitoring Radius Circle (centered at user approximate area) */}
-          <div
-            className="absolute rounded-full pointer-events-none transition-all duration-300"
-            style={{
-              left: `${USER_POS.x}%`,
-              top: `${USER_POS.y}%`,
-              width: `${radiusPercent * 2}%`,
-              aspectRatio: '1 / 1',
-              transform: 'translate(-50%, -50%)',
-              border: activeSos
-                ? '2px solid rgba(239, 68, 68, 0.7)'
-                : isDark
-                  ? '1.5px dashed rgba(20, 184, 166, 0.55)'
-                  : '1.5px dashed rgba(15, 118, 110, 0.45)',
-              backgroundColor: activeSos
-                ? 'rgba(239, 68, 68, 0.09)'
-                : isDark
-                  ? 'rgba(15, 118, 110, 0.12)'
-                  : 'rgba(15, 118, 110, 0.06)',
-            }}
-          />
-
-          {/* Live SOS Expanding Broadcast Wave */}
-          {activeSos && (
-            <div
-              className="absolute rounded-full pointer-events-none animate-sos-ring border-2 border-[#EF4444]"
-              style={{
-                left: `${USER_POS.x}%`,
-                top: `${USER_POS.y}%`,
-                width: '120px',
-                height: '120px',
-                marginLeft: '-60px',
-                marginTop: '-60px',
-              }}
-            />
-          )}
-
-          {/* User Approximate Location Marker (Privacy-Safe Halo) */}
-          <div
-            className="absolute z-10 pointer-events-none"
-            style={{
-              left: `${USER_POS.x}%`,
-              top: `${USER_POS.y}%`,
-              transform: 'translate(-50%, -50%)',
-            }}
-            title="Sua área aproximada (endereço exato oculto)"
-          >
-            <div className="w-10 h-10 rounded-full bg-[#0F766E]/18 dark:bg-[#14B8A6]/25 flex items-center justify-center">
-              <div className="w-4 h-4 rounded-full bg-[#0F766E] border-[2.5px] border-white dark:border-[#121212] shadow-md" />
-            </div>
-          </div>
-
-          {/* Interactive Alert Pins */}
-          {alerts.map((alert) => {
-            const isResolved = alert.status === 'resolvido' || alert.status === 'falso_alarme';
-            const color = isResolved ? RESOLVED_COLOR : CATEGORY_META[alert.category].color;
-            const isSelected = selectedAlertId === alert.id;
-            const outsideRadius = alert.distanceMeters > radiusMeters;
-
-            return (
-              <button
-                key={alert.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAlert(isSelected ? null : alert.id);
-                }}
-                aria-label={`${alert.title} em ${alert.streetName}`}
-                className={`absolute z-20 flex items-center justify-center transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                  isSelected ? 'scale-125 z-30' : 'hover:scale-110'
-                } ${outsideRadius ? 'opacity-55' : 'opacity-100'}`}
-                style={{
-                  left: `${alert.location.x}%`,
-                  top: `${alert.location.y}%`,
-                  transform: 'translate(-50%, -88%)',
-                  minWidth: '44px',
-                  minHeight: '44px',
-                }}
-              >
-                <span className="relative flex flex-col items-center">
-                  <span
-                    className={`w-9 h-9 rounded-full flex items-center justify-center text-white shadow-lg transition-shadow ${
-                      isSelected ? 'ring-4 ring-white dark:ring-[#1C1D1F]' : 'ring-2 ring-white dark:ring-[#1C1D1F]'
+              <div className="relative flex items-center justify-center">
+                {activeSos && (
+                  <div className="absolute w-14 h-14 rounded-full border-2 border-[#EF4444] animate-sos-ring" />
+                )}
+                <div
+                  className={`w-9 h-9 rounded-full flex items-center justify-center ${
+                    activeSos ? 'bg-[#EF4444]/25' : 'bg-[#0F766E]/20'
+                  }`}
+                >
+                  <div
+                    className={`w-4 h-4 rounded-full border-[2.5px] border-white dark:border-[#121212] shadow-md ${
+                      activeSos ? 'bg-[#EF4444]' : 'bg-[#0F766E]'
                     }`}
-                    style={{ backgroundColor: color }}
-                  >
-                    {alert.isSos && !isResolved ? (
-                      <AlertTriangle size={17} strokeWidth={2.4} />
-                    ) : (
-                      <CategoryIcon category={alert.category} size={17} resolved={isResolved} />
-                    )}
-                  </span>
-                  <span
-                    className="w-2.5 h-2.5 -mt-1 rotate-45 rounded-[1px]"
-                    style={{ backgroundColor: color }}
                   />
-                </span>
-              </button>
-            );
-          })}
+                </div>
+              </div>
+            </AdvancedMarker>
+
+            {/* Alert Category Pins */}
+            {alerts.map((alert) => {
+              const isResolved =
+                alert.status === 'resolvido' || alert.status === 'falso_alarme';
+              const color = isResolved
+                ? RESOLVED_COLOR
+                : CATEGORY_META[alert.category].color;
+              const isSelected = selectedAlertId === alert.id;
+              const outsideRadius = alert.distanceMeters > radiusMeters;
+
+              return (
+                <AdvancedMarker
+                  key={alert.id}
+                  position={{ lat: alert.location.lat, lng: alert.location.lng }}
+                  title={`${alert.title} — ${alert.streetName}`}
+                  zIndex={isSelected ? 60 : outsideRadius ? 10 : 30}
+                  onClick={() => onSelectAlert(isSelected ? null : alert.id)}
+                >
+                  <div
+                    className={`flex flex-col items-center transition-transform duration-150 cursor-pointer ${
+                      isSelected ? 'scale-125' : 'hover:scale-110'
+                    } ${outsideRadius ? 'opacity-60' : 'opacity-100'}`}
+                  >
+                    <span
+                      className={`w-9 h-9 rounded-full flex items-center justify-center text-white shadow-lg ${
+                        isSelected
+                          ? 'ring-4 ring-white dark:ring-[#1C1D1F]'
+                          : 'ring-2 ring-white dark:ring-[#1C1D1F]'
+                      }`}
+                      style={{ backgroundColor: color }}
+                    >
+                      {alert.isSos && !isResolved ? (
+                        <AlertTriangle size={17} strokeWidth={2.4} />
+                      ) : (
+                        <CategoryIcon
+                          category={alert.category}
+                          size={17}
+                          resolved={isResolved}
+                        />
+                      )}
+                    </span>
+                    <span
+                      className="w-2.5 h-2.5 -mt-1 rotate-45 rounded-[1px]"
+                      style={{ backgroundColor: color }}
+                    />
+                  </div>
+                </AdvancedMarker>
+              );
+            })}
+          </GoogleMap>
         </div>
+      ) : (
+        <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center">
+          <MapPin size={32} className="text-[#0F766E] mb-2" />
+          <p className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            Mapa indisponível temporariamente
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
+            Não foi possível carregar os tiles do Google Maps neste momento. Os alertas do seu raio continuam disponíveis no feed ao lado.
+          </p>
+        </div>
+      )}
+
+      {/* Top-Left Radius & GPS Readout Overlay */}
+      <div className="absolute top-3 left-3 z-20 flex flex-col gap-1.5 max-w-[calc(100%-5.5rem)]">
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md text-xs font-medium text-slate-800 dark:text-slate-100 shadow-sm">
+          {locationStatus === 'locating' ? (
+            <Loader2 size={14} className="text-[#0F766E] animate-spin shrink-0" />
+          ) : (
+            <MapPin size={14} className="text-[#0F766E] shrink-0" />
+          )}
+          <span className="tabular-nums truncate">
+            {locationStatus === 'locating'
+              ? 'Buscando localização do celular...'
+              : `${locationLabel} · Raio ${
+                  radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`
+                }`}
+          </span>
+        </div>
+
+        {(locationStatus === 'denied' || locationStatus === 'unavailable') && (
+          <button
+            type="button"
+            onClick={onRequestLocation}
+            className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200 shadow-sm hover:bg-amber-100 transition-colors cursor-pointer"
+          >
+            <LocateFixed size={12} />
+            <span>
+              {locationStatus === 'denied'
+                ? 'Permissão negada · Tentar GPS novamente'
+                : 'GPS indisponível · Usar área padrão'}
+            </span>
+          </button>
+        )}
+
+        {locationStatus === 'granted' && accuracyMeters !== null && (
+          <div className="self-start px-2.5 py-0.5 rounded-lg bg-white/85 dark:bg-[#1C1D1F]/85 backdrop-blur-md text-[10px] font-medium text-slate-600 dark:text-slate-300 shadow-sm tabular-nums">
+            GPS ativo · Área geral (±{Math.max(50, Math.round(accuracyMeters))} m)
+          </div>
+        )}
       </div>
 
-      {/* Top-Left Radius Readout Overlay */}
-      <div className="absolute top-3 left-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#1C1D1F]/90 backdrop-blur-md text-xs font-medium text-slate-800 dark:text-slate-100 shadow-sm pointer-events-none">
-        <MapPin size={14} className="text-[#0F766E] shrink-0" />
-        <span className="tabular-nums whitespace-nowrap">
-          Vila Madalena · Raio {radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`}
-        </span>
-      </div>
-
-      {/* Right Map Zoom / Recenter Controls */}
+      {/* Right Map Zoom / Recenter-on-Phone-GPS Controls */}
       <div className="absolute top-3 right-3 z-20 flex flex-col gap-1.5">
         <button
           type="button"
-          onClick={handleZoomIn}
+          onClick={() => zoomInRef.current()}
           aria-label="Aproximar mapa"
-          className="w-10 h-10 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
+          className="w-10 h-10 rounded-xl bg-white/94 dark:bg-[#1C1D1F]/94 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
         >
           <Plus size={18} />
         </button>
         <button
           type="button"
-          onClick={handleZoomOut}
+          onClick={() => zoomOutRef.current()}
           aria-label="Afastar mapa"
-          className="w-10 h-10 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
+          className="w-10 h-10 rounded-xl bg-white/94 dark:bg-[#1C1D1F]/94 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
         >
           <Minus size={18} />
         </button>
         <button
           type="button"
-          onClick={handleRecenter}
-          aria-label="Centralizar na minha área"
-          className="w-10 h-10 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md shadow-sm flex items-center justify-center text-[#0F766E] dark:text-[#2DD4BF] hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
+          onClick={onRequestLocation}
+          aria-label="Centralizar no raio da minha localização"
+          title="Usar minha localização e ajustar ao raio"
+          className="w-10 h-10 rounded-xl bg-white/94 dark:bg-[#1C1D1F]/94 backdrop-blur-md shadow-sm flex items-center justify-center text-[#0F766E] dark:text-[#2DD4BF] hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
         >
-          <LocateFixed size={17} />
+          {locationStatus === 'locating' ? (
+            <Loader2 size={17} className="animate-spin" />
+          ) : (
+            <LocateFixed size={17} />
+          )}
         </button>
       </div>
 
       {/* Compact Legend (Bottom-left when no pin selected) */}
       {!selectedAlert && (
-        <div className="hidden sm:flex absolute bottom-3 left-3 z-20 items-center gap-3 px-3 py-1.5 rounded-xl bg-white/88 dark:bg-[#1C1D1F]/88 backdrop-blur-md text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-sm pointer-events-none">
+        <div className="hidden sm:flex absolute bottom-3 left-3 z-20 items-center gap-3 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#1C1D1F]/90 backdrop-blur-md text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-sm pointer-events-none">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" /> Segurança
           </span>

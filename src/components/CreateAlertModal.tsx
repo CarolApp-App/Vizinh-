@@ -22,6 +22,7 @@ import {
   STREET_COORDS,
 } from '../data/mockData';
 import { CategoryIcon } from '../utils/formatters';
+import { fuzzPublicLocation, LatLngPoint, offsetLatLng } from '../utils/geo';
 
 interface CreateAlertModalProps {
   open: boolean;
@@ -30,6 +31,7 @@ interface CreateAlertModalProps {
   authorInitials: string;
   defaultStreet: string;
   neighborhood: string;
+  userCenter: LatLngPoint;
   onClose: () => void;
   onPublishAlert: (alert: AlertItem, newPet?: PetListing) => void;
 }
@@ -41,6 +43,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
   authorInitials,
   defaultStreet,
   neighborhood,
+  userCenter,
   onClose,
   onPublishAlert,
 }) => {
@@ -120,9 +123,14 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
     }
 
     const baseCoord = STREET_COORDS[street] ?? { x: 50, y: 48, dist: 250 };
-    // Subtle random jitter so consecutive pins on the same street never overlap identically
+    // Subtle random jitter around the user's general area so pins don't overlap identically
     const jitterX = Math.max(14, Math.min(86, baseCoord.x + (Math.random() - 0.5) * 6));
     const jitterY = Math.max(16, Math.min(84, baseCoord.y + (Math.random() - 0.5) * 6));
+    const northOffset = (Math.random() - 0.5) * Math.min(600, baseCoord.dist * 1.1);
+    const eastOffset = (Math.random() - 0.5) * Math.min(600, baseCoord.dist * 1.1);
+    const approxLatLng = fuzzPublicLocation(
+      offsetLatLng(userCenter, northOffset, eastOffset)
+    );
     const nowIso = new Date().toISOString();
     const alertId = `alt-${Date.now()}`;
 
@@ -153,7 +161,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         ownerName: authorName,
         contactPhone: '5511999990000',
         collarInfo: collarInfo.trim() || undefined,
-        location: { x: jitterX, y: jitterY, lat: -23.556, lng: -46.692 },
+        location: { x: jitterX, y: jitterY, lat: approxLatLng.lat, lng: approxLatLng.lng },
         alertCount: 1,
       };
 
@@ -210,7 +218,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
       photoAlt: finalTitle,
       authorName,
       authorInitials,
-      location: { x: jitterX, y: jitterY, lat: -23.556, lng: -46.692 },
+      location: { x: jitterX, y: jitterY, lat: approxLatLng.lat, lng: approxLatLng.lng },
       confirmations: 1,
       stillActiveVotes: 1,
       resolvedVotes: 0,
