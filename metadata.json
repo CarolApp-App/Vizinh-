@@ -1,0 +1,6 @@
+{
+  "name": "Vizinhô",
+  "description": "Monitoramento de segurança entre vizinhos, alertas comunitários em tempo real e mural de animais perdidos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

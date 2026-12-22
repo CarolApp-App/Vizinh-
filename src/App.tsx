@@ -1,0 +1,717 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Map,
+  PawPrint,
+  Plus,
+  Users,
+  User,
+  Moon,
+  Sun,
+  CheckCircle2,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  AlertCategory,
+  AlertItem,
+  AppTab,
+  CATEGORY_LIST,
+  ChatMessage,
+  MonitoringRadius,
+  NeighborGroup,
+  NotificationPrefs,
+  PetListing,
+  UserProfile,
+} from './types/vizinho';
+import {
+  EMERGENCY_CONTACTS,
+  INITIAL_ALERTS,
+  INITIAL_GROUPS,
+  INITIAL_MESSAGES,
+  INITIAL_PETS,
+  INITIAL_USER,
+} from './data/mockData';
+import { VizinhoLogo } from './components/VizinhoLogo';
+import { NeighborhoodMap } from './components/NeighborhoodMap';
+import { AlertCard } from './components/AlertCard';
+import { CreateAlertModal } from './components/CreateAlertModal';
+import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
+import { PetsBoard } from './components/PetsBoard';
+import { NeighborsView } from './components/NeighborsView';
+import { ProfileView } from './components/ProfileView';
+
+const STORAGE_KEYS = {
+  alerts: 'vizinho_alerts_v1',
+  pets: 'vizinho_pets_v1',
+  messages: 'vizinho_messages_v1',
+  groups: 'vizinho_groups_v1',
+  profile: 'vizinho_profile_v1',
+  theme: 'vizinho_theme_v1',
+};
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>('inicio');
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.theme);
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+      return false;
+    } catch {
+      return false;
+    }
+  });
+
+  const [alerts, setAlerts] = useState<AlertItem[]>(() =>
+    loadJson<AlertItem[]>(STORAGE_KEYS.alerts, INITIAL_ALERTS)
+  );
+  const [pets, setPets] = useState<PetListing[]>(() =>
+    loadJson<PetListing[]>(STORAGE_KEYS.pets, INITIAL_PETS)
+  );
+  const [groups, setGroups] = useState<NeighborGroup[]>(() =>
+    loadJson<NeighborGroup[]>(STORAGE_KEYS.groups, INITIAL_GROUPS)
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    loadJson<ChatMessage[]>(STORAGE_KEYS.messages, INITIAL_MESSAGES)
+  );
+  const [profile, setProfile] = useState<UserProfile>(() =>
+    loadJson<UserProfile>(STORAGE_KEYS.profile, INITIAL_USER)
+  );
+
+  // Feed & Map interactive state
+  const [categoryFilter, setCategoryFilter] = useState<'todos' | AlertCategory>('todos');
+  const [onlyInsideRadius, setOnlyInsideRadius] = useState(false);
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const [focusedPetId, setFocusedPetId] = useState<string | null>(null);
+  const [activeGroupId, setActiveGroupId] = useState<string>(INITIAL_GROUPS[0].id);
+
+  // Modal & SOS state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createInitialCategory, setCreateInitialCategory] = useState<AlertCategory | null>(null);
+  const [activeSosAlertId, setActiveSosAlertId] = useState<string | null>(null);
+  const [sosModalOpen, setSosModalOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 3000);
+  };
+
+  // Sync Tailwind v4 .dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(STORAGE_KEYS.theme, isDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDark]);
+
+  // Persist user data locally for immediate seamless testing
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.alerts, JSON.stringify(alerts));
+    } catch {
+      // ignore
+    }
+  }, [alerts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.pets, JSON.stringify(pets));
+    } catch {
+      // ignore
+    }
+  }, [pets]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages));
+    } catch {
+      // ignore
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.groups, JSON.stringify(groups));
+    } catch {
+      // ignore
+    }
+  }, [groups]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(profile));
+    } catch {
+      // ignore
+    }
+  }, [profile]);
+
+  const alertsInsideRadius = useMemo(
+    () => alerts.filter((a) => a.distanceMeters <= profile.radiusMeters),
+    [alerts, profile.radiusMeters]
+  );
+
+  const filteredAlerts = useMemo(() => {
+    return alerts.filter((alert) => {
+      if (categoryFilter !== 'todos' && alert.category !== categoryFilter) return false;
+      if (onlyInsideRadius && alert.distanceMeters > profile.radiusMeters) return false;
+      return true;
+    });
+  }, [alerts, categoryFilter, onlyInsideRadius, profile.radiusMeters]);
+
+  const activeAlertsCount = useMemo(
+    () =>
+      alertsInsideRadius.filter(
+        (a) => a.status === 'ativo' || a.status === 'verificacao'
+      ).length,
+    [alertsInsideRadius]
+  );
+
+  const handleOpenCreate = (cat: AlertCategory | null = null) => {
+    setCreateInitialCategory(cat);
+    setCreateOpen(true);
+  };
+
+  const handlePublishAlert = (newAlert: AlertItem, newPet?: PetListing) => {
+    setAlerts((prev) => [newAlert, ...prev]);
+    if (newPet) {
+      setPets((prev) => [newPet, ...prev]);
+      showToast(`${newPet.name} publicado no mural de Pets e no mapa.`);
+    } else {
+      showToast('Alerta publicado para os vizinhos próximos.');
+    }
+    setSelectedAlertId(newAlert.id);
+    setCategoryFilter('todos');
+    setActiveTab('inicio');
+  };
+
+  const handleVoteAlert = (
+    id: string,
+    vote: 'confirm' | 'active' | 'resolved' | 'false'
+  ) => {
+    setAlerts((prev) =>
+      prev.map((alert) => {
+        if (alert.id !== id) return alert;
+        const alreadySame = alert.userVote === vote;
+        const updated = { ...alert };
+
+        if (vote === 'confirm') {
+          updated.confirmations = alreadySame
+            ? Math.max(0, alert.confirmations - 1)
+            : alert.confirmations + 1;
+          updated.userVote = alreadySame ? undefined : 'confirm';
+        } else if (vote === 'active') {
+          updated.stillActiveVotes = alreadySame
+            ? Math.max(0, alert.stillActiveVotes - 1)
+            : alert.stillActiveVotes + 1;
+          updated.status = 'ativo';
+          updated.userVote = alreadySame ? undefined : 'active';
+        } else if (vote === 'resolved') {
+          updated.resolvedVotes = alert.resolvedVotes + 1;
+          updated.status = 'resolvido';
+          updated.userVote = 'resolved';
+          if (alert.id === activeSosAlertId) {
+            setActiveSosAlertId(null);
+            setSosModalOpen(false);
+          }
+          showToast('Obrigado! Alerta marcado como resolvido.');
+        } else if (vote === 'false') {
+          updated.falseAlarmVotes = alert.falseAlarmVotes + 1;
+          updated.status = 'falso_alarme';
+          updated.userVote = 'false';
+          showToast('Registro sinalizado para revisão da comunidade.');
+        }
+
+        return updated;
+      })
+    );
+  };
+
+  const handleTriggerSos = () => {
+    const sosId = `sos-${Date.now()}`;
+    const sosAlert: AlertItem = {
+      id: sosId,
+      category: 'seguranca',
+      subcategory: 'SOS Emergência',
+      title: 'Pedido de SOS enviado pela sua região',
+      description:
+        'Alerta prioritário disparado via botão de pânico (2s). Vizinhos no raio e contatos de emergência foram notificados com localização aproximada.',
+      streetName: profile.baseStreet,
+      neighborhood: profile.neighborhood,
+      distanceMeters: 20,
+      createdAt: new Date().toISOString(),
+      status: 'ativo',
+      isSos: true,
+      authorName: `${profile.name.split(' ')[0]} (você)`,
+      authorInitials: profile.initials,
+      location: { x: 50, y: 48, lat: -23.5558, lng: -46.692 },
+      confirmations: 1,
+      stillActiveVotes: 1,
+      resolvedVotes: 0,
+      falseAlarmVotes: 0,
+    };
+
+    setAlerts((prev) => [sosAlert, ...prev]);
+    setActiveSosAlertId(sosId);
+    setSelectedAlertId(sosId);
+    setSosModalOpen(true);
+    setActiveTab('inicio');
+  };
+
+  const handleResolveSos = () => {
+    if (activeSosAlertId) {
+      handleVoteAlert(activeSosAlertId, 'resolved');
+    }
+    setActiveSosAlertId(null);
+    setSosModalOpen(false);
+    showToast('SOS encerrado. Avisamos seus vizinhos que você está seguro.');
+  };
+
+  const handleSendMessage = (groupId: string, text: string) => {
+    const nowTime = new Date().toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const newMsg: ChatMessage = {
+      id: `msg-${Date.now()}`,
+      groupId,
+      senderName: profile.name,
+      senderInitials: profile.initials,
+      text,
+      time: nowTime,
+      isMe: true,
+    };
+    setMessages((prev) => [...prev, newMsg]);
+    setGroups((prev) =>
+      prev.map((g) =>
+        g.id === groupId
+          ? { ...g, lastMessage: text, lastMessageTime: 'Agora', unread: 0 }
+          : g
+      )
+    );
+  };
+
+  const handleSendPetSightingMessage = (pet: PetListing, text: string) => {
+    handleSendMessage('grp-3', `[${pet.name}] ${text}`);
+    showToast(`Aviso enviado no grupo Resgate de Pets sobre ${pet.name}.`);
+  };
+
+  const handleOpenPetFromFeed = (petId: string) => {
+    setFocusedPetId(petId);
+    setActiveTab('pets');
+  };
+
+  const handleChangeRadius = (radiusMeters: MonitoringRadius) => {
+    setProfile((prev) => ({ ...prev, radiusMeters }));
+    showToast(
+      `Raio atualizado para ${radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`}.`
+    );
+  };
+
+  const handleToggleNotification = (key: keyof NotificationPrefs) => {
+    setProfile((prev) => ({
+      ...prev,
+      notifications: {
+        ...prev.notifications,
+        [key]: !prev.notifications[key],
+      },
+    }));
+  };
+
+  const navItems: { id: AppTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'inicio', label: 'Início', icon: <Map size={21} /> },
+    { id: 'pets', label: 'Pets', icon: <PawPrint size={21} /> },
+    { id: 'vizinhos', label: 'Vizinhos', icon: <Users size={21} /> },
+    { id: 'perfil', label: 'Perfil', icon: <User size={21} /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
+      {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
+      <header className="sticky top-0 z-40 h-14 sm:h-16 bg-white/90 dark:bg-[#161719]/90 backdrop-blur-md border-b border-slate-200/75 dark:border-white/8">
+        <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('inicio')}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-lg"
+          >
+            <VizinhoLogo size={32} />
+            <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              Vizinhô
+            </span>
+          </button>
+
+          {/* Zone 2: Desktop Navigation Links */}
+          <nav
+            className="hidden lg:flex items-center gap-7 text-sm font-semibold"
+            aria-label="Navegação principal"
+          >
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-[#0F766E] dark:bg-[#2DD4BF]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Single Primary Action (Desktop) / Compact SOS+Theme (Mobile) */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="lg:hidden flex items-center gap-1.5">
+              <SosHoldButton
+                compact
+                activeSos={Boolean(activeSosAlertId)}
+                onTriggerSos={handleTriggerSos}
+                onCancelSos={() => setSosModalOpen(true)}
+                radiusMeters={profile.radiusMeters}
+              />
+              <button
+                type="button"
+                onClick={() => setIsDark((d) => !d)}
+                aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
+                className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                {isDark ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenCreate(null)}
+              className="hidden lg:inline-flex min-h-[40px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D645D] text-white text-sm font-semibold items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus size={17} strokeWidth={2.5} />
+              <span>Avisar</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 lg:pb-10">
+        {activeTab === 'inicio' && (
+          <div className="space-y-4">
+            {/* Workspace Toolbar (Title + Desktop SOS + Theme) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  Sua vizinhança em tempo real
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  {profile.neighborhood} · {activeAlertsCount} alertas ativos no raio de{' '}
+                  {profile.radiusMeters >= 1000
+                    ? `${profile.radiusMeters / 1000} km`
+                    : `${profile.radiusMeters} m`}
+                </p>
+              </div>
+
+              <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsDark((d) => !d)}
+                  aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#1C1D1F] border border-slate-200/80 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {isDark ? <Sun size={15} /> : <Moon size={15} />}
+                  <span>{isDark ? 'Claro' : 'Escuro'}</span>
+                </button>
+                <SosHoldButton
+                  activeSos={Boolean(activeSosAlertId)}
+                  onTriggerSos={handleTriggerSos}
+                  onCancelSos={() => setSosModalOpen(true)}
+                  radiusMeters={profile.radiusMeters}
+                />
+              </div>
+            </div>
+
+            {/* Hybrid Map + Feed Layout */}
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-5 items-stretch">
+              {/* Interactive Map Column */}
+              <div className="lg:sticky lg:top-20 h-[330px] sm:h-[400px] lg:h-[calc(100vh-12rem)] min-h-[320px]">
+                <NeighborhoodMap
+                  alerts={filteredAlerts}
+                  radiusMeters={profile.radiusMeters}
+                  selectedAlertId={selectedAlertId}
+                  onSelectAlert={setSelectedAlertId}
+                  onVoteAlert={handleVoteAlert}
+                  isDark={isDark}
+                  activeSos={Boolean(activeSosAlertId)}
+                  className="w-full h-full"
+                />
+              </div>
+
+              {/* Filter Bar + Scrollable Alerts Feed Column */}
+              <div className="flex flex-col min-w-0">
+                {/* Category Filter Buttons */}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3">
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('todos')}
+                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      categoryFilter === 'todos'
+                        ? 'bg-[#0F766E] text-white shadow-sm'
+                        : 'bg-white dark:bg-[#1C1D1F] border border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/8'
+                    }`}
+                  >
+                    Todos ({alerts.length})
+                  </button>
+
+                  {CATEGORY_LIST.map((cat) => {
+                    const active = categoryFilter === cat.id;
+                    const count = alerts.filter((a) => a.category === cat.id).length;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setCategoryFilter(cat.id)}
+                        className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'text-white shadow-sm'
+                            : 'bg-white dark:bg-[#1C1D1F] border border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/8'
+                        }`}
+                        style={active ? { backgroundColor: cat.color } : undefined}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: active ? '#FFFFFF' : cat.color }}
+                        />
+                        <span>{cat.shortLabel}</span>
+                        <span className="tabular-nums opacity-75">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Radius Toggle Row */}
+                <div className="flex items-center justify-between gap-3 mb-3 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                    Mostrando {filteredAlerts.length} ocorrências
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyInsideRadius((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      onlyInsideRadius
+                        ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal size={13} />
+                    <span>
+                      {onlyInsideRadius
+                        ? `Apenas no meu raio (${profile.radiusMeters >= 1000 ? `${profile.radiusMeters / 1000} km` : `${profile.radiusMeters} m`})`
+                        : 'Filtrar pelo meu raio'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Alerts Feed */}
+                {filteredAlerts.length === 0 ? (
+                  <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-10 text-center">
+                    <CheckCircle2 size={32} className="mx-auto text-[#10B981]" />
+                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white mt-3">
+                      Tudo tranquilo por aqui
+                    </h3>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                      Nenhum alerta encontrado para o filtro selecionado no momento.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {filteredAlerts.map((alert) => (
+                      <AlertCard
+                        key={alert.id}
+                        alert={alert}
+                        isSelected={selectedAlertId === alert.id}
+                        onSelectOnMap={(id) => {
+                          setSelectedAlertId(id);
+                          if (window.innerWidth < 1024) {
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }
+                        }}
+                        onVote={handleVoteAlert}
+                        onOpenPet={handleOpenPetFromFeed}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'pets' && (
+          <PetsBoard
+            pets={pets}
+            focusedPetId={focusedPetId}
+            onClearFocus={() => setFocusedPetId(null)}
+            onAddPet={() => handleOpenCreate('pets')}
+            onSendPetSightingMessage={handleSendPetSightingMessage}
+          />
+        )}
+
+        {activeTab === 'vizinhos' && (
+          <NeighborsView
+            groups={groups}
+            messages={messages}
+            contacts={EMERGENCY_CONTACTS}
+            onSendMessage={handleSendMessage}
+            activeGroupId={activeGroupId}
+            onSelectGroup={setActiveGroupId}
+          />
+        )}
+
+        {activeTab === 'perfil' && (
+          <ProfileView
+            profile={profile}
+            isDark={isDark}
+            onToggleTheme={() => setIsDark((d) => !d)}
+            onChangeRadius={handleChangeRadius}
+            onToggleNotification={handleToggleNotification}
+            alertsInsideRadiusCount={alertsInsideRadius.length}
+          />
+        )}
+      </main>
+
+      {/* Mobile Fixed Bottom Tab Bar with Central Elevated FAB */}
+      <nav
+        aria-label="Navegação inferior"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#161719]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-white/10 pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center h-16 max-w-lg mx-auto px-1">
+          {/* Início */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('inicio')}
+            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+              activeTab === 'inicio'
+                ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Map size={21} />
+            <span className="text-[10px] font-semibold mt-1 tracking-tight">Início</span>
+          </button>
+
+          {/* Pets */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('pets')}
+            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+              activeTab === 'pets'
+                ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <PawPrint size={21} />
+            <span className="text-[10px] font-semibold mt-1 tracking-tight">Pets</span>
+          </button>
+
+          {/* Central Prominent FAB "+" Avisar */}
+          <div className="flex flex-col items-center justify-center -mt-5">
+            <button
+              type="button"
+              onClick={() => handleOpenCreate(null)}
+              aria-label="Avisar vizinhos"
+              className="w-13 h-13 rounded-2xl bg-[#0F766E] hover:bg-[#0D645D] text-white shadow-lg shadow-[#0F766E]/30 flex items-center justify-center active:scale-95 transition-transform cursor-pointer border-4 border-[#F8F9FA] dark:border-[#121212]"
+            >
+              <Plus size={25} strokeWidth={2.6} />
+            </button>
+            <span className="text-[10px] font-bold text-[#0F766E] dark:text-[#2DD4BF] mt-0.5">
+              Avisar
+            </span>
+          </div>
+
+          {/* Vizinhos */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('vizinhos')}
+            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+              activeTab === 'vizinhos'
+                ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Users size={21} />
+            <span className="text-[10px] font-semibold mt-1 tracking-tight">Vizinhos</span>
+          </button>
+
+          {/* Perfil */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('perfil')}
+            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+              activeTab === 'perfil'
+                ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <User size={21} />
+            <span className="text-[10px] font-semibold mt-1 tracking-tight">Perfil</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Alert Creation Modal (3 clicks max) */}
+      <CreateAlertModal
+        open={createOpen}
+        initialCategory={createInitialCategory}
+        authorName={`${profile.name.split(' ')[0]} (você)`}
+        authorInitials={profile.initials}
+        defaultStreet={profile.baseStreet}
+        neighborhood={profile.neighborhood}
+        onClose={() => setCreateOpen(false)}
+        onPublishAlert={handlePublishAlert}
+      />
+
+      {/* Active SOS Modal */}
+      <ActiveSosModal
+        open={sosModalOpen}
+        onClose={() => setSosModalOpen(false)}
+        onResolve={handleResolveSos}
+        radiusMeters={profile.radiusMeters}
+        streetName={profile.baseStreet}
+      />
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-xl flex items-center gap-2 whitespace-nowrap animate-sheet-in">
+          <CheckCircle2 size={16} className="text-[#10B981]" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </div>
+  );
+}
