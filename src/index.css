@@ -99,3 +99,43 @@ h1, h2, h3, h4, .font-display {
     animation: none;
   }
 }
+
+.vizinho-leaflet-pin,
+.vizinho-user-marker {
+  background: transparent;
+  border: none;
+}
+
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: #EAECEF;
+}
+
+.dark .leaflet-container {
+  background: #191C20;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  padding: 2px 6px !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #4B5563 !important;
+  border-top-left-radius: 8px;
+}
+
+.leaflet-control-attribution a {
+  color: #0F766E !important;
+}
+
+.dark .leaflet-control-attribution {
+  background: rgba(24, 25, 28, 0.85) !important;
+  color: #9CA3AF !important;
+}
+
+.dark .leaflet-control-attribution a {
+  color: #5EEAD4 !important;
+}
+
+.vizinho-osm-dark-filter .leaflet-tile-pane {
+  filter: invert(92%) hue-rotate(180deg) brightness(0.92) contrast(0.9);
+}

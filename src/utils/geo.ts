@@ -71,3 +71,47 @@ export function getRadiusBoundsLiteral(
     west: center.lng - lngDelta,
   };
 }
+
+/**
+ * Resolves approximate neighborhood/city name using OpenStreetMap Nominatim (free, no API key).
+ * Always returns null on timeout, rate-limit, or offline states so callers fall back cleanly.
+ */
+export async function reverseGeocodeNeighborhood(
+  point: LatLngPoint
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      point.lat.toFixed(4)
+    )}&lon=${encodeURIComponent(point.lng.toFixed(4))}&zoom=14&accept-language=pt-BR`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      address?: {
+        neighbourhood?: string;
+        suburb?: string;
+        quarter?: string;
+        city_district?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        municipality?: string;
+      };
+    };
+    const addr = data.address;
+    if (!addr) return null;
+    const area =
+      addr.neighbourhood || addr.suburb || addr.quarter || addr.city_district;
+    const city = addr.city || addr.town || addr.village || addr.municipality;
+    if (area && city && area !== city) return `${area} · ${city}`;
+    return area || city || null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}

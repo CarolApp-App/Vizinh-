@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   Map,
   PawPrint,
@@ -45,9 +44,8 @@ import {
   haversineMeters,
   LatLngPoint,
   offsetLatLng,
+  reverseGeocodeNeighborhood,
 } from './utils/geo';
-
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 
 const STORAGE_KEYS = {
   alerts: 'vizinho_alerts_v1',
@@ -111,12 +109,12 @@ export default function App() {
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Device Geolocation & Google Maps quota state
+  // Device Geolocation state (Leaflet / OpenStreetMap — 100% open & free)
   const [mapCenter, setMapCenter] = useState<LatLngPoint>(DEFAULT_CENTER);
   const [locationStatus, setLocationStatus] = useState<GeolocationStatus>('idle');
   const [accuracyMeters, setAccuracyMeters] = useState<number | null>(null);
+  const [detectedArea, setDetectedArea] = useState<string | null>(null);
   const [fitVersion, setFitVersion] = useState(0);
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const reanchoredRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
@@ -127,7 +125,9 @@ export default function App() {
   }, []);
 
   const locationLabel =
-    locationStatus === 'granted' ? 'Sua região (GPS)' : profile.neighborhood;
+    locationStatus === 'granted'
+      ? detectedArea || 'Sua região (GPS)'
+      : profile.neighborhood;
 
   const requestDeviceLocation = useCallback(
     (showFeedback = true) => {
@@ -152,6 +152,13 @@ export default function App() {
           setAccuracyMeters(pos.coords.accuracy);
           setLocationStatus('granted');
           setFitVersion((v) => v + 1);
+
+          // Resolve approximate neighborhood/city name via free OpenStreetMap Nominatim
+          void reverseGeocodeNeighborhood(approxCenter).then((areaName) => {
+            if (areaName) {
+              setDetectedArea(areaName);
+            }
+          });
 
           // If the user is far (> 5 km) from the demo Vila Madalena center,
           // re-anchor initial mock alerts/pets relative to the user's real area once
@@ -234,13 +241,6 @@ export default function App() {
   useEffect(() => {
     requestDeviceLocation(false);
   }, [requestDeviceLocation]);
-
-  // Listen for Google Maps quota/auth errors (Case A demo key defense)
-  useEffect(() => {
-    const handleQuota = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
-  }, []);
 
   // Sync Tailwind v4 .dark class on <html>
   useEffect(() => {
@@ -479,30 +479,8 @@ export default function App() {
   ];
 
   return (
-    <APIProvider
-      apiKey={MAPS_API_KEY}
-      language="pt-BR"
-      region="BR"
-      libraries={['marker']}
-    >
-      <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
-        {quotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-            <span>
-              Google Maps Platform quota reached. If you are the app owner, visit{' '}
-              <a
-                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline font-semibold text-amber-950 hover:text-amber-800"
-              >
-                maps developer site
-              </a>{' '}
-              for instructions to update your account.
-            </span>
-          </div>
-        )}
-        {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
+    <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
+      {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
       <header className="sticky top-0 z-40 h-14 sm:h-16 bg-white/90 dark:bg-[#161719]/90 backdrop-blur-md border-b border-slate-200/75 dark:border-white/8">
         <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
@@ -587,7 +565,7 @@ export default function App() {
                   Sua vizinhança em tempo real
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                  {profile.neighborhood} · {activeAlertsCount} alertas ativos no raio de{' '}
+                  {locationLabel} · {activeAlertsCount} alertas ativos no raio de{' '}
                   {profile.radiusMeters >= 1000
                     ? `${profile.radiusMeters / 1000} km`
                     : `${profile.radiusMeters} m`}
@@ -876,7 +854,6 @@ export default function App() {
           <span>{toast}</span>
         </div>
       )}
-      </div>
-    </APIProvider>
+    </div>
   );
 }

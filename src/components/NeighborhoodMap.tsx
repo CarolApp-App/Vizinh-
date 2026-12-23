@@ -1,9 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Map as GoogleMap,
-  AdvancedMarker,
-  useMap,
-} from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   LocateFixed,
   Minus,
@@ -11,10 +8,10 @@ import {
   X,
   CheckCircle2,
   MapPin,
-  AlertTriangle,
   Loader2,
 } from 'lucide-react';
 import {
+  AlertCategory,
   AlertItem,
   CATEGORY_META,
   MonitoringRadius,
@@ -26,7 +23,7 @@ import {
   formatRelativeTime,
   getStatusLabel,
 } from '../utils/formatters';
-import { getRadiusBoundsLiteral, LatLngPoint } from '../utils/geo';
+import { LatLngPoint } from '../utils/geo';
 
 export type GeolocationStatus =
   | 'idle'
@@ -52,135 +49,82 @@ interface NeighborhoodMapProps {
   className?: string;
 }
 
-const RadiusCircleOverlay: React.FC<{
-  center: LatLngPoint;
-  radiusMeters: MonitoringRadius;
-  activeSos: boolean;
-  isDark: boolean;
-  fitVersion: number;
-}> = ({ center, radiusMeters, activeSos, isDark, fitVersion }) => {
-  const map = useMap();
-  const circleRef = useRef<google.maps.Circle | null>(null);
-  const sosCircleRef = useRef<google.maps.Circle | null>(null);
+const LIGHT_TILES =
+  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+const DARK_TILES =
+  'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const OSM_FALLBACK_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>';
 
-  const centerLat = center.lat;
-  const centerLng = center.lng;
+// Static SVG icon paths matching Lucide category icons (safe: zero user-supplied HTML)
+function getCategoryIconSvg(category: AlertCategory, resolved: boolean, isSos: boolean): string {
+  if (resolved) {
+    return '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/><path d="m9 11 3 3L22 4" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+  }
+  if (isSos) {
+    return '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/><path d="M12 9v4M12 17h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>';
+  }
+  switch (category) {
+    case 'seguranca':
+      return '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linejoin="round"/><path d="M12 8v4M12 16h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>';
+    case 'pets':
+      return '<circle cx="11" cy="4" r="2" fill="currentColor"/><circle cx="18" cy="8" r="2" fill="currentColor"/><circle cx="20" cy="16" r="2" fill="currentColor"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" stroke="currentColor" stroke-width="1.9" fill="none"/>';
+    case 'obras':
+      return '<path d="M2 18h20M4 18l2-10h12l2 10M8 8l1-4h6l1 4M6 13h12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+    case 'clima':
+      return '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round"/><path d="M16 14v6M8 14v6M12 16v6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>';
+    case 'servicos':
+      return '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/>';
+  }
+}
 
-  // Create and maintain the monitoring radius circle imperatively via useRef
-  useEffect(() => {
-    if (!map) return;
+function buildPinIcon(
+  color: string,
+  svgBody: string,
+  isSelected: boolean,
+  outsideRadius: boolean
+): L.DivIcon {
+  const scale = isSelected ? 'transform: scale(1.2);' : '';
+  const opacity = outsideRadius ? 'opacity: 0.62;' : 'opacity: 1;';
+  const ringWidth = isSelected ? '4px' : '2.5px';
+  const html = `
+    <div style="display:flex;flex-direction:column;align-items:center;${scale}${opacity}transition:transform 150ms ease;">
+      <div style="width:36px;height:36px;border-radius:9999px;background:${color};color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px rgba(15,23,42,0.28);border:${ringWidth} solid #fff;">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">${svgBody}</svg>
+      </div>
+      <div style="width:10px;height:10px;background:${color};margin-top:-5px;transform:rotate(45deg);border-radius:1px;"></div>
+    </div>
+  `;
+  return L.divIcon({
+    html,
+    className: 'vizinho-leaflet-pin',
+    iconSize: [40, 44],
+    iconAnchor: [20, 41],
+  });
+}
 
-    const strokeColor = activeSos ? '#EF4444' : isDark ? '#2DD4BF' : '#0F766E';
-    const fillColor = activeSos ? '#EF4444' : '#0F766E';
-
-    if (!circleRef.current) {
-      circleRef.current = new google.maps.Circle({
-        map,
-        center: { lat: centerLat, lng: centerLng },
-        radius: radiusMeters,
-        strokeColor,
-        strokeOpacity: activeSos ? 0.85 : 0.65,
-        strokeWeight: activeSos ? 2.5 : 2,
-        fillColor,
-        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.08,
-        clickable: false,
-      });
-    } else {
-      circleRef.current.setOptions({
-        map,
-        center: { lat: centerLat, lng: centerLng },
-        radius: radiusMeters,
-        strokeColor,
-        strokeOpacity: activeSos ? 0.85 : 0.65,
-        strokeWeight: activeSos ? 2.5 : 2,
-        fillColor,
-        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.08,
-      });
-    }
-
-    // Secondary inner privacy halo (~120m general area instead of exact house point)
-    if (!sosCircleRef.current) {
-      sosCircleRef.current = new google.maps.Circle({
-        map,
-        center: { lat: centerLat, lng: centerLng },
-        radius: 120,
-        strokeColor: activeSos ? '#EF4444' : '#0F766E',
-        strokeOpacity: 0.35,
-        strokeWeight: 1,
-        fillColor: activeSos ? '#EF4444' : '#0F766E',
-        fillOpacity: activeSos ? 0.22 : 0.16,
-        clickable: false,
-      });
-    } else {
-      sosCircleRef.current.setOptions({
-        map,
-        center: { lat: centerLat, lng: centerLng },
-        strokeColor: activeSos ? '#EF4444' : '#0F766E',
-        fillColor: activeSos ? '#EF4444' : '#0F766E',
-        fillOpacity: activeSos ? 0.22 : 0.16,
-      });
-    }
-  }, [map, centerLat, centerLng, radiusMeters, activeSos, isDark]);
-
-  // Cleanup circles on unmount only
-  useEffect(() => {
-    return () => {
-      if (circleRef.current) {
-        circleRef.current.setMap(null);
-        circleRef.current = null;
-      }
-      if (sosCircleRef.current) {
-        sosCircleRef.current.setMap(null);
-        sosCircleRef.current = null;
-      }
-    };
-  }, []);
-
-  // Automatically fit the viewport to the user's general monitoring radius
-  useEffect(() => {
-    if (!map) return;
-    const bounds = getRadiusBoundsLiteral(
-      { lat: centerLat, lng: centerLng },
-      radiusMeters
-    );
-    map.fitBounds(bounds, { top: 56, right: 56, bottom: 56, left: 40 });
-  }, [map, centerLat, centerLng, radiusMeters, fitVersion]);
-
-  return null;
-};
-
-const MapControlsBinder: React.FC<{
-  onZoomIn: React.MutableRefObject<() => void>;
-  onZoomOut: React.MutableRefObject<() => void>;
-  selectedAlert: AlertItem | null;
-}> = ({ onZoomIn, onZoomOut, selectedAlert }) => {
-  const map = useMap();
-
-  useEffect(() => {
-    onZoomIn.current = () => {
-      if (!map) return;
-      const current = map.getZoom() ?? 14;
-      map.setZoom(Math.min(20, current + 1));
-    };
-    onZoomOut.current = () => {
-      if (!map) return;
-      const current = map.getZoom() ?? 14;
-      map.setZoom(Math.max(10, current - 1));
-    };
-  }, [map, onZoomIn, onZoomOut]);
-
-  // Smoothly pan to selected pin when selected from feed
-  const selId = selectedAlert?.id ?? null;
-  const selLat = selectedAlert?.location.lat ?? null;
-  const selLng = selectedAlert?.location.lng ?? null;
-
-  useEffect(() => {
-    if (!map || !selId || selLat === null || selLng === null) return;
-    map.panTo({ lat: selLat, lng: selLng });
-  }, [map, selId, selLat, selLng]);
-
-  return null;
-};
+function buildUserIcon(activeSos: boolean): L.DivIcon {
+  const mainColor = activeSos ? '#EF4444' : '#0F766E';
+  const haloBg = activeSos ? 'rgba(239,68,68,0.22)' : 'rgba(15,118,110,0.20)';
+  const pulseRing = activeSos
+    ? '<span class="animate-sos-ring" style="position:absolute;width:54px;height:54px;border-radius:9999px;border:2px solid #EF4444;"></span>'
+    : '';
+  const html = `
+    <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
+      ${pulseRing}
+      <div style="width:36px;height:36px;border-radius:9999px;background:${haloBg};display:flex;align-items:center;justify-content:center;">
+        <div style="width:16px;height:16px;border-radius:9999px;background:${mainColor};border:2.5px solid #fff;box-shadow:0 2px 8px rgba(15,23,42,0.35);"></div>
+      </div>
+    </div>
+  `;
+  return L.divIcon({
+    html,
+    className: 'vizinho-user-marker',
+    iconSize: [44, 44],
+    iconAnchor: [22, 22],
+  });
+}
 
 export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
   alerts,
@@ -198,146 +142,242 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
   fitVersion,
   className = '',
 }) => {
-  const zoomInRef = useRef<() => void>(() => {});
-  const zoomOutRef = useRef<() => void>(() => {});
-  const [mapLoadError, setMapLoadError] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const radiusCircleRef = useRef<L.Circle | null>(null);
+  const privacyHaloRef = useRef<L.Circle | null>(null);
+  const userMarkerRef = useRef<L.Marker | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const onSelectAlertRef = useRef(onSelectAlert);
+  const [tileFallbackUsed, setTileFallbackUsed] = useState(false);
+
+  onSelectAlertRef.current = onSelectAlert;
 
   const selectedAlert = useMemo(
     () => alerts.find((a) => a.id === selectedAlertId) ?? null,
     [alerts, selectedAlertId]
   );
 
-  const hasApiKey = Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY);
-
+  // Initialize Leaflet map once
   useEffect(() => {
-    const onQuota = () => setMapLoadError(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
+
+    const map = L.map(el, {
+      center: [center.lat, center.lng],
+      zoom: radiusMeters === 500 ? 15 : radiusMeters === 1000 ? 14 : 13,
+      zoomControl: false,
+      attributionControl: true,
+    });
+
+    map.attributionControl.setPrefix('');
+
+    const layerGroup = L.layerGroup().addTo(map);
+    markersLayerRef.current = layerGroup;
+
+    map.on('click', () => {
+      onSelectAlertRef.current(null);
+    });
+
+    mapRef.current = map;
+
+    // Ensure proper tile sizing after responsive layout paints
+    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
+
+    return () => {
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      radiusCircleRef.current = null;
+      privacyHaloRef.current = null;
+      userMarkerRef.current = null;
+      markersLayerRef.current = null;
+    };
   }, []);
+
+  // Switch light / dark open map tiles (CARTO Voyager / Dark Matter with OSM fallback)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+
+    const tileUrl = tileFallbackUsed
+      ? OSM_FALLBACK_TILES
+      : isDark
+        ? DARK_TILES
+        : LIGHT_TILES;
+
+    const layer = L.tileLayer(tileUrl, {
+      attribution: TILE_ATTRIBUTION,
+      maxZoom: 19,
+      subdomains: tileFallbackUsed ? 'abc' : 'abcd',
+    });
+
+    let errorCount = 0;
+    layer.on('tileerror', () => {
+      errorCount += 1;
+      if (!tileFallbackUsed && errorCount >= 3) {
+        setTileFallbackUsed(true);
+      }
+    });
+
+    layer.addTo(map);
+    tileLayerRef.current = layer;
+  }, [isDark, tileFallbackUsed]);
+
+  // Update user marker, monitoring radius circle, and privacy halo
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const latLng: L.LatLngExpression = [center.lat, center.lng];
+    const strokeColor = activeSos ? '#EF4444' : isDark ? '#2DD4BF' : '#0F766E';
+    const fillColor = activeSos ? '#EF4444' : '#0F766E';
+
+    if (!radiusCircleRef.current) {
+      radiusCircleRef.current = L.circle(latLng, {
+        radius: radiusMeters,
+        color: strokeColor,
+        weight: activeSos ? 2.5 : 2,
+        opacity: activeSos ? 0.85 : 0.65,
+        dashArray: activeSos ? undefined : '6 6',
+        fillColor,
+        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.07,
+        interactive: false,
+      }).addTo(map);
+    } else {
+      radiusCircleRef.current.setLatLng(latLng);
+      radiusCircleRef.current.setRadius(radiusMeters);
+      radiusCircleRef.current.setStyle({
+        color: strokeColor,
+        weight: activeSos ? 2.5 : 2,
+        opacity: activeSos ? 0.85 : 0.65,
+        dashArray: activeSos ? undefined : '6 6',
+        fillColor,
+        fillOpacity: activeSos ? 0.12 : isDark ? 0.14 : 0.07,
+      });
+    }
+
+    if (!privacyHaloRef.current) {
+      privacyHaloRef.current = L.circle(latLng, {
+        radius: 120,
+        color: strokeColor,
+        weight: 1,
+        opacity: 0.35,
+        fillColor,
+        fillOpacity: activeSos ? 0.22 : 0.15,
+        interactive: false,
+      }).addTo(map);
+    } else {
+      privacyHaloRef.current.setLatLng(latLng);
+      privacyHaloRef.current.setStyle({
+        color: strokeColor,
+        fillColor,
+        fillOpacity: activeSos ? 0.22 : 0.15,
+      });
+    }
+
+    if (!userMarkerRef.current) {
+      userMarkerRef.current = L.marker(latLng, {
+        icon: buildUserIcon(activeSos),
+        interactive: false,
+        zIndexOffset: 600,
+      }).addTo(map);
+    } else {
+      userMarkerRef.current.setLatLng(latLng);
+      userMarkerRef.current.setIcon(buildUserIcon(activeSos));
+    }
+  }, [center.lat, center.lng, radiusMeters, activeSos, isDark]);
+
+  // Fit viewport cleanly to the user's general monitoring radius whenever center, radius, or fitVersion changes
+  useEffect(() => {
+    const map = mapRef.current;
+    const circle = radiusCircleRef.current;
+    if (!map || !circle) return;
+
+    map.invalidateSize();
+    const bounds = circle.getBounds();
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, {
+        paddingTopLeft: [36, 56],
+        paddingBottomRight: [54, 48],
+        animate: true,
+        duration: 0.5,
+      });
+    }
+  }, [center.lat, center.lng, radiusMeters, fitVersion]);
+
+  // Render category alert markers
+  useEffect(() => {
+    const layerGroup = markersLayerRef.current;
+    if (!layerGroup) return;
+
+    layerGroup.clearLayers();
+
+    alerts.forEach((alert) => {
+      const isResolved =
+        alert.status === 'resolvido' || alert.status === 'falso_alarme';
+      const color = isResolved
+        ? RESOLVED_COLOR
+        : CATEGORY_META[alert.category].color;
+      const isSelected = selectedAlertId === alert.id;
+      const outsideRadius = alert.distanceMeters > radiusMeters;
+
+      const marker = L.marker([alert.location.lat, alert.location.lng], {
+        icon: buildPinIcon(
+          color,
+          getCategoryIconSvg(alert.category, isResolved, Boolean(alert.isSos)),
+          isSelected,
+          outsideRadius
+        ),
+        zIndexOffset: isSelected ? 500 : outsideRadius ? 10 : 250,
+        title: `${alert.title} — ${alert.streetName}`,
+      });
+
+      marker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        onSelectAlertRef.current(isSelected ? null : alert.id);
+      });
+
+      marker.addTo(layerGroup);
+    });
+  }, [alerts, selectedAlertId, radiusMeters]);
+
+  // Smoothly pan to selected pin
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !selectedAlert) return;
+    map.panTo([selectedAlert.location.lat, selectedAlert.location.lng], {
+      animate: true,
+      duration: 0.35,
+    });
+  }, [selectedAlert?.id]);
+
+  const handleZoomIn = () => mapRef.current?.zoomIn();
+  const handleZoomOut = () => mapRef.current?.zoomOut();
 
   return (
     <div
       className={`relative overflow-hidden select-none rounded-2xl border border-slate-200/80 dark:border-white/10 bg-[#EAECEF] dark:bg-[#191C20] ${className}`}
-      aria-label="Mapa interativo da vizinhança"
+      aria-label="Mapa interativo aberto da vizinhança"
     >
-      {hasApiKey && !mapLoadError ? (
-        <div className="w-full h-full">
-          <GoogleMap
-            mapId="DEMO_MAP_ID"
-            defaultCenter={center}
-            defaultZoom={radiusMeters === 500 ? 15 : radiusMeters === 1000 ? 14 : 13}
-            gestureHandling="greedy"
-            disableDefaultUI
-            clickableIcons={false}
-            colorScheme={isDark ? 'DARK' : 'LIGHT'}
-            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            onClick={() => onSelectAlert(null)}
-            style={{ width: '100%', height: '100%' }}
-          >
-            <RadiusCircleOverlay
-              center={center}
-              radiusMeters={radiusMeters}
-              activeSos={activeSos}
-              isDark={isDark}
-              fitVersion={fitVersion}
-            />
-
-            <MapControlsBinder
-              onZoomIn={zoomInRef}
-              onZoomOut={zoomOutRef}
-              selectedAlert={selectedAlert}
-            />
-
-            {/* User general-area marker (privacy-safe) */}
-            <AdvancedMarker
-              position={center}
-              title="Sua área geral (número da casa oculto)"
-              zIndex={40}
-            >
-              <div className="relative flex items-center justify-center">
-                {activeSos && (
-                  <div className="absolute w-14 h-14 rounded-full border-2 border-[#EF4444] animate-sos-ring" />
-                )}
-                <div
-                  className={`w-9 h-9 rounded-full flex items-center justify-center ${
-                    activeSos ? 'bg-[#EF4444]/25' : 'bg-[#0F766E]/20'
-                  }`}
-                >
-                  <div
-                    className={`w-4 h-4 rounded-full border-[2.5px] border-white dark:border-[#121212] shadow-md ${
-                      activeSos ? 'bg-[#EF4444]' : 'bg-[#0F766E]'
-                    }`}
-                  />
-                </div>
-              </div>
-            </AdvancedMarker>
-
-            {/* Alert Category Pins */}
-            {alerts.map((alert) => {
-              const isResolved =
-                alert.status === 'resolvido' || alert.status === 'falso_alarme';
-              const color = isResolved
-                ? RESOLVED_COLOR
-                : CATEGORY_META[alert.category].color;
-              const isSelected = selectedAlertId === alert.id;
-              const outsideRadius = alert.distanceMeters > radiusMeters;
-
-              return (
-                <AdvancedMarker
-                  key={alert.id}
-                  position={{ lat: alert.location.lat, lng: alert.location.lng }}
-                  title={`${alert.title} — ${alert.streetName}`}
-                  zIndex={isSelected ? 60 : outsideRadius ? 10 : 30}
-                  onClick={() => onSelectAlert(isSelected ? null : alert.id)}
-                >
-                  <div
-                    className={`flex flex-col items-center transition-transform duration-150 cursor-pointer ${
-                      isSelected ? 'scale-125' : 'hover:scale-110'
-                    } ${outsideRadius ? 'opacity-60' : 'opacity-100'}`}
-                  >
-                    <span
-                      className={`w-9 h-9 rounded-full flex items-center justify-center text-white shadow-lg ${
-                        isSelected
-                          ? 'ring-4 ring-white dark:ring-[#1C1D1F]'
-                          : 'ring-2 ring-white dark:ring-[#1C1D1F]'
-                      }`}
-                      style={{ backgroundColor: color }}
-                    >
-                      {alert.isSos && !isResolved ? (
-                        <AlertTriangle size={17} strokeWidth={2.4} />
-                      ) : (
-                        <CategoryIcon
-                          category={alert.category}
-                          size={17}
-                          resolved={isResolved}
-                        />
-                      )}
-                    </span>
-                    <span
-                      className="w-2.5 h-2.5 -mt-1 rotate-45 rounded-[1px]"
-                      style={{ backgroundColor: color }}
-                    />
-                  </div>
-                </AdvancedMarker>
-              );
-            })}
-          </GoogleMap>
-        </div>
-      ) : (
-        <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center">
-          <MapPin size={32} className="text-[#0F766E] mb-2" />
-          <p className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-            Mapa indisponível temporariamente
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
-            Não foi possível carregar os tiles do Google Maps neste momento. Os alertas do seu raio continuam disponíveis no feed ao lado.
-          </p>
-        </div>
-      )}
+      {/* Leaflet Map Stage (z-0 keeps Leaflet panes safely under UI overlays and modals) */}
+      <div
+        ref={containerRef}
+        className={`w-full h-full relative z-0 ${
+          tileFallbackUsed && isDark ? 'vizinho-osm-dark-filter' : ''
+        }`}
+      />
 
       {/* Top-Left Radius & GPS Readout Overlay */}
-      <div className="absolute top-3 left-3 z-20 flex flex-col gap-1.5 max-w-[calc(100%-5.5rem)]">
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md text-xs font-medium text-slate-800 dark:text-slate-100 shadow-sm">
+      <div className="absolute top-3 left-3 z-[450] flex flex-col gap-1.5 max-w-[calc(100%-5.5rem)] pointer-events-none">
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/92 dark:bg-[#1C1D1F]/92 backdrop-blur-md text-xs font-medium text-slate-800 dark:text-slate-100 shadow-sm pointer-events-auto">
           {locationStatus === 'locating' ? (
             <Loader2 size={14} className="text-[#0F766E] animate-spin shrink-0" />
           ) : (
@@ -356,7 +396,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
           <button
             type="button"
             onClick={onRequestLocation}
-            className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200 shadow-sm hover:bg-amber-100 transition-colors cursor-pointer"
+            className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200 shadow-sm hover:bg-amber-100 transition-colors cursor-pointer pointer-events-auto"
           >
             <LocateFixed size={12} />
             <span>
@@ -375,10 +415,10 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
       </div>
 
       {/* Right Map Zoom / Recenter-on-Phone-GPS Controls */}
-      <div className="absolute top-3 right-3 z-20 flex flex-col gap-1.5">
+      <div className="absolute top-3 right-3 z-[450] flex flex-col gap-1.5">
         <button
           type="button"
-          onClick={() => zoomInRef.current()}
+          onClick={handleZoomIn}
           aria-label="Aproximar mapa"
           className="w-10 h-10 rounded-xl bg-white/94 dark:bg-[#1C1D1F]/94 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
         >
@@ -386,7 +426,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => zoomOutRef.current()}
+          onClick={handleZoomOut}
           aria-label="Afastar mapa"
           className="w-10 h-10 rounded-xl bg-white/94 dark:bg-[#1C1D1F]/94 backdrop-blur-md shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#25272A] transition-colors cursor-pointer"
         >
@@ -409,7 +449,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
 
       {/* Compact Legend (Bottom-left when no pin selected) */}
       {!selectedAlert && (
-        <div className="hidden sm:flex absolute bottom-3 left-3 z-20 items-center gap-3 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#1C1D1F]/90 backdrop-blur-md text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-sm pointer-events-none">
+        <div className="hidden sm:flex absolute bottom-7 left-3 z-[450] items-center gap-3 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#1C1D1F]/90 backdrop-blur-md text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-sm pointer-events-none">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" /> Segurança
           </span>
@@ -433,7 +473,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
 
       {/* Selected Pin Floating Preview Card */}
       {selectedAlert && (
-        <div className="absolute bottom-3 left-3 right-3 z-30 animate-sheet-in">
+        <div className="absolute bottom-7 left-3 right-3 z-[460] animate-sheet-in">
           <div className="rounded-2xl bg-white/96 dark:bg-[#1C1D1F]/96 backdrop-blur-md p-3.5 shadow-lg border border-slate-200/70 dark:border-white/10">
             <div className="flex items-start gap-3">
               <div
