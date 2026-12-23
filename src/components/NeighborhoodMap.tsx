@@ -49,13 +49,13 @@ interface NeighborhoodMapProps {
   className?: string;
 }
 
-const LIGHT_TILES =
-  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-const DARK_TILES =
-  'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-const OSM_FALLBACK_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const TILE_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>';
+const OSM_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const ESRI_FALLBACK_TILES =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+const OSM_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>';
+const ESRI_ATTRIBUTION =
+  'Tiles &copy; Esri &mdash; Source: Esri, TomTom, Garmin, OpenStreetMap';
 
 // Static SVG icon paths matching Lucide category icons (safe: zero user-supplied HTML)
 function getCategoryIconSvg(category: AlertCategory, resolved: boolean, isSos: boolean): string {
@@ -197,7 +197,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
     };
   }, []);
 
-  // Switch light / dark open map tiles (CARTO Voyager / Dark Matter with OSM fallback)
+  // Load keyless OpenStreetMap tiles (with automatic Esri World Street Map fallback on error)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -207,16 +207,13 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
       tileLayerRef.current = null;
     }
 
-    const tileUrl = tileFallbackUsed
-      ? OSM_FALLBACK_TILES
-      : isDark
-        ? DARK_TILES
-        : LIGHT_TILES;
+    const tileUrl = tileFallbackUsed ? ESRI_FALLBACK_TILES : OSM_TILES;
+    const attribution = tileFallbackUsed ? ESRI_ATTRIBUTION : OSM_ATTRIBUTION;
 
     const layer = L.tileLayer(tileUrl, {
-      attribution: TILE_ATTRIBUTION,
+      attribution,
       maxZoom: 19,
-      subdomains: tileFallbackUsed ? 'abc' : 'abcd',
+      crossOrigin: true,
     });
 
     let errorCount = 0;
@@ -229,7 +226,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
 
     layer.addTo(map);
     tileLayerRef.current = layer;
-  }, [isDark, tileFallbackUsed]);
+  }, [tileFallbackUsed]);
 
   // Update user marker, monitoring radius circle, and privacy halo
   useEffect(() => {
@@ -371,7 +368,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
       <div
         ref={containerRef}
         className={`w-full h-full relative z-0 ${
-          tileFallbackUsed && isDark ? 'vizinho-osm-dark-filter' : ''
+          isDark ? 'vizinho-osm-dark-filter' : 'vizinho-osm-light-filter'
         }`}
       />
 
