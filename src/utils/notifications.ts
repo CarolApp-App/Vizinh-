@@ -19,8 +19,12 @@ export async function registerNotificationServiceWorker(): Promise<ServiceWorker
     return null;
   }
   try {
-    const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-    return registration;
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing) {
+      return existing;
+    }
+    const ready = await navigator.serviceWorker.ready;
+    return ready ?? null;
   } catch {
     return null;
   }

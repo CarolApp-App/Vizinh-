@@ -45,6 +45,7 @@ import { ServiceContactInfo, ServiceContactModal } from './components/ServiceCon
 import { PetCheckinModal } from './components/PetCheckinModal';
 import { WorksCheckinModal } from './components/WorksCheckinModal';
 import { SplashIntro } from './components/SplashIntro';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
@@ -1010,8 +1011,12 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action (Desktop) / Compact SOS+Theme (Mobile) */}
+          {/* Zone 3: Install + Single Primary Action (Desktop) / Compact Install+SOS+Theme (Mobile) */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton
+              variant="header"
+              onInstalledToast={showToast}
+            />
             <div className="lg:hidden flex items-center gap-1.5">
               <SosHoldButton
                 compact
@@ -1460,6 +1465,9 @@ export default function App() {
           <span className="truncate">{toast}</span>
         </div>
       )}
+
+      {/* Offline Mode Indicator */}
+      <OfflineIndicator />
 
       {/* Opening Splash Animation */}
       {showSplash && <SplashIntro onFinish={handleFinishSplash} />}

@@ -1,13 +1,5 @@
-// Minimal Service Worker solely to enable native OS notifications on Android Chrome.
-// Does not cache pages or assets so app updates deploy immediately.
-
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
+// Notification click handler imported by the Workbox PWA Service Worker.
+// Keeps Android Chrome notification tap focus/open behavior intact.
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

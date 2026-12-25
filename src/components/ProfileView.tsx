@@ -32,6 +32,7 @@ import {
   isProfileReadyForAlerts,
   MobileNotificationPermission,
 } from '../utils/notifications';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -227,6 +228,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <span>{isDark ? 'Usar modo claro' : 'Usar modo escuro'}</span>
         </button>
       </div>
+
+      {/* Install App on Android / iOS / Web (PWA) */}
+      <PWAInstallButton variant="card" />
 
       {/* Required Profile Form (First Name + Phone) */}
       <form
