@@ -48,21 +48,18 @@ export const STREET_COORDS: Record<string, { x: number; y: number; dist: number 
 };
 
 export const INITIAL_USER: UserProfile = {
-  name: 'Camila Duarte',
-  initials: 'CD',
-  neighborhood: 'Vila Madalena',
-  baseStreet: 'Rua Harmonia',
+  name: '',
+  phone: '',
+  initials: '?',
+  neighborhood: '',
+  baseStreet: '',
   radiusMeters: 1000,
-  emergencyContacts: [
-    { name: 'Rafael Duarte', phone: '(11) 98412-3310', relation: 'Cônjuge' },
-    { name: 'Helena Duarte', phone: '(11) 99124-0891', relation: 'Mãe' },
-    { name: 'Marcos Ribeiro', phone: '(11) 97230-5514', relation: 'Síndico' },
-  ],
+  emergencyContacts: [],
   notifications: {
     seguranca: true,
     sos: true,
     pets: true,
-    obras: false,
+    obras: true,
     clima: true,
     servicos: true,
   },

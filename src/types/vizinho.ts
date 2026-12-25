@@ -120,6 +120,194 @@ export const CATEGORY_LIST: CategoryMeta[] = [
 
 export const RESOLVED_COLOR = '#10B981';
 
+export type ServiceType = 'agua' | 'luz' | 'internet';
+
+export interface ServiceProviderOption {
+  id: string;
+  name: string;
+  shortCode: string;
+  hint: string;
+  phone?: string;
+  whatsapp?: string;
+  phoneNote?: string;
+}
+
+export interface ServiceTypeMeta {
+  id: ServiceType;
+  label: string;
+  subcategory: string;
+  color: string;
+  softBgLight: string;
+  providers: ServiceProviderOption[];
+}
+
+export const SERVICE_TYPE_LIST: ServiceTypeMeta[] = [
+  {
+    id: 'agua',
+    label: 'Água',
+    subcategory: 'Queda de água',
+    color: '#0284C7',
+    softBgLight: 'rgba(2, 132, 199, 0.12)',
+    providers: [
+      {
+        id: 'sabesp',
+        name: 'Sabesp',
+        shortCode: 'SB',
+        hint: 'Água e esgoto · SP',
+        phone: '0800 055 0195',
+        whatsapp: '551133888000',
+        phoneNote: 'Central 24h · WhatsApp (11) 3388-8000',
+      },
+      {
+        id: 'sanepar',
+        name: 'Sanepar',
+        shortCode: 'SN',
+        hint: 'Água e esgoto · PR',
+        phone: '0800 200 0115',
+        whatsapp: '5541995440115',
+        phoneNote: 'Central 24h · WhatsApp (41) 99544-0115',
+      },
+      {
+        id: 'copasa',
+        name: 'Copasa',
+        shortCode: 'CP',
+        hint: 'Água e esgoto · MG',
+        phone: '0800 0300 115',
+        whatsapp: '5531997707000',
+        phoneNote: 'Ou disque 115 · WhatsApp (31) 99770-7000',
+      },
+      {
+        id: 'aguas-do-rio',
+        name: 'Águas do Rio / Cedae',
+        shortCode: 'AR',
+        hint: 'Água e esgoto · RJ',
+        phone: '0800 195 0195',
+        phoneNote: 'Central e WhatsApp 24h pelo mesmo número',
+      },
+      {
+        id: 'embasa',
+        name: 'Embasa',
+        shortCode: 'EM',
+        hint: 'Água e esgoto · BA',
+        phone: '0800 0555 195',
+        whatsapp: '5571997170999',
+        phoneNote: 'Emergências: 0800 283 1381 · WhatsApp (71) 99717-0999',
+      },
+      {
+        id: 'cagece',
+        name: 'Cagece',
+        shortCode: 'CG',
+        hint: 'Água e esgoto · CE',
+        phone: '0800 275 0195',
+        whatsapp: '5585987680195',
+        phoneNote: 'Central 24h · WhatsApp (85) 98768-0195',
+      },
+      {
+        id: 'corsan',
+        name: 'Corsan',
+        shortCode: 'CR',
+        hint: 'Água e esgoto · RS',
+        phone: '0800 646 6444',
+        phoneNote: 'Central 24h para falta de água e vazamentos',
+      },
+      { id: 'outra', name: 'Outra operadora', shortCode: '+', hint: 'Informar manualmente' },
+    ],
+  },
+  {
+    id: 'luz',
+    label: 'Luz',
+    subcategory: 'Falta de energia',
+    color: '#D97706',
+    softBgLight: 'rgba(217, 119, 6, 0.12)',
+    providers: [
+      {
+        id: 'enel',
+        name: 'Enel',
+        shortCode: 'EN',
+        hint: 'Energia elétrica',
+        phone: '0800 72 72 196',
+        whatsapp: '5521996019608',
+        phoneNote: 'Emergência 24h · WhatsApp (21) 99601-9608',
+      },
+      {
+        id: 'cpfl',
+        name: 'CPFL',
+        shortCode: 'CF',
+        hint: 'Energia elétrica',
+        phone: '0800 010 10 10',
+        whatsapp: '5519999088888',
+        phoneNote: 'Paulista: 0800 010 10 10 · Piratininga: 0800 010 25 70 · Santa Cruz: 0800 772 21 96',
+      },
+      {
+        id: 'copel',
+        name: 'Copel',
+        shortCode: 'CL',
+        hint: 'Energia elétrica · PR',
+        phone: '0800 51 00 116',
+        phoneNote: 'Central 24h · SMS grátis: SL + número da UC para 28593',
+      },
+      {
+        id: 'cemig',
+        name: 'Cemig',
+        shortCode: 'CM',
+        hint: 'Energia elétrica · MG',
+        phone: '116',
+        whatsapp: '553135061160',
+        phoneNote: 'Fora de MG: 0800 721 0116 · WhatsApp (31) 3506-1160',
+      },
+      {
+        id: 'light',
+        name: 'Light',
+        shortCode: 'LG',
+        hint: 'Energia elétrica · RJ',
+        phone: '0800 021 0196',
+        whatsapp: '5521999816059',
+        phoneNote: 'Emergência 24h · WhatsApp (21) 99981-6059',
+      },
+      {
+        id: 'neoenergia',
+        name: 'Neoenergia',
+        shortCode: 'NE',
+        hint: 'Energia elétrica',
+        phone: '116',
+        phoneNote: 'Coelba, Celpe, Cosern e Brasília: 116 · Elektro (SP/MS): 0800 701 01 02',
+      },
+      {
+        id: 'equatorial',
+        name: 'Equatorial',
+        shortCode: 'EQ',
+        hint: 'Energia elétrica',
+        phone: '0800 062 0196',
+        phoneNote: 'GO: 0800 062 0196 · PA: 0800 091 0196 · MA: 0800 286 0196 · PI: 0800 086 0800 · AL: 0800 082 0196 · RS: 0800 721 2333',
+      },
+      { id: 'outra', name: 'Outra operadora', shortCode: '+', hint: 'Informar manualmente' },
+    ],
+  },
+  {
+    id: 'internet',
+    label: 'Internet',
+    subcategory: 'Queda de internet na rua',
+    color: '#7C3AED',
+    softBgLight: 'rgba(124, 58, 237, 0.12)',
+    providers: [
+      { id: 'vivo', name: 'Vivo Fibra', shortCode: 'VV', hint: 'Fibra e banda larga' },
+      { id: 'claro', name: 'Claro / NET', shortCode: 'CL', hint: 'Fibra e cabo' },
+      { id: 'tim', name: 'TIM Live', shortCode: 'TM', hint: 'Fibra óptica' },
+      { id: 'oi', name: 'Oi Fibra', shortCode: 'OI', hint: 'Fibra óptica' },
+      { id: 'brisanet', name: 'Brisanet', shortCode: 'BR', hint: 'Provedor fibra' },
+      { id: 'desktop', name: 'Desktop', shortCode: 'DT', hint: 'Provedor fibra' },
+      { id: 'vero', name: 'Vero / Americanet', shortCode: 'VR', hint: 'Provedor fibra' },
+      { id: 'outra', name: 'Outra operadora', shortCode: '+', hint: 'Informar manualmente' },
+    ],
+  },
+];
+
+export const SERVICE_TYPE_META: Record<ServiceType, ServiceTypeMeta> = {
+  agua: SERVICE_TYPE_LIST[0],
+  luz: SERVICE_TYPE_LIST[1],
+  internet: SERVICE_TYPE_LIST[2],
+};
+
 export interface GeoPoint {
   /** Normalized map position in percentage [12..88] */
   x: number;
@@ -151,6 +339,8 @@ export interface AlertItem {
   falseAlarmVotes: number;
   userVote?: 'confirm' | 'active' | 'resolved' | 'false';
   petId?: string;
+  serviceType?: ServiceType;
+  providerName?: string;
 }
 
 export interface PetListing {
@@ -214,6 +404,7 @@ export interface NotificationPrefs {
 
 export interface UserProfile {
   name: string;
+  phone: string;
   initials: string;
   neighborhood: string;
   baseStreet: string;

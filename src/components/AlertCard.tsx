@@ -74,6 +74,16 @@ export const AlertCard: React.FC<AlertCardProps> = ({
               <span className="text-slate-600 dark:text-slate-300 truncate">
                 {alert.subcategory}
               </span>
+              {alert.providerName && (
+                <>
+                  <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {alert.providerName}
+                  </span>
+                </>
+              )}
               <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
                 ·
               </span>

@@ -9,17 +9,21 @@ import {
   Sun,
   CheckCircle2,
   SlidersHorizontal,
+  BellRing,
+  X,
 } from 'lucide-react';
 import {
   AlertCategory,
   AlertItem,
   AppTab,
   CATEGORY_LIST,
+  CATEGORY_META,
   ChatMessage,
   MonitoringRadius,
   NeighborGroup,
   NotificationPrefs,
   PetListing,
+  SERVICE_TYPE_META,
   UserProfile,
 } from './types/vizinho';
 import {
@@ -34,6 +38,7 @@ import { VizinhoLogo } from './components/VizinhoLogo';
 import { GeolocationStatus, NeighborhoodMap } from './components/NeighborhoodMap';
 import { AlertCard } from './components/AlertCard';
 import { CreateAlertModal } from './components/CreateAlertModal';
+import { ServiceContactInfo, ServiceContactModal } from './components/ServiceContactModal';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
@@ -46,13 +51,21 @@ import {
   offsetLatLng,
   reverseGeocodeNeighborhood,
 } from './utils/geo';
+import {
+  getNotificationPermissionState,
+  isProfileReadyForAlerts,
+  MobileNotificationPermission,
+  registerNotificationServiceWorker,
+  requestMobileNotificationPermission,
+  triggerDeviceNotification,
+} from './utils/notifications';
 
 const STORAGE_KEYS = {
   alerts: 'vizinho_alerts_v1',
   pets: 'vizinho_pets_v1',
   messages: 'vizinho_messages_v1',
   groups: 'vizinho_groups_v1',
-  profile: 'vizinho_profile_v1',
+  profile: 'vizinho_profile_v2',
   theme: 'vizinho_theme_v1',
 };
 
@@ -107,7 +120,20 @@ export default function App() {
   const [createInitialCategory, setCreateInitialCategory] = useState<AlertCategory | null>(null);
   const [activeSosAlertId, setActiveSosAlertId] = useState<string | null>(null);
   const [sosModalOpen, setSosModalOpen] = useState(false);
+  const [serviceContactInfo, setServiceContactInfo] = useState<ServiceContactInfo | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [highlightProfileForm, setHighlightProfileForm] = useState(false);
+  const [notificationPermission, setNotificationPermission] =
+    useState<MobileNotificationPermission>(() => getNotificationPermissionState());
+  const [pushBanner, setPushBanner] = useState<{
+    id: string;
+    title: string;
+    body: string;
+    color: string;
+    alertId?: string;
+    isSos?: boolean;
+  } | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
 
   // Device Geolocation state (Leaflet / OpenStreetMap — 100% open & free)
   const [mapCenter, setMapCenter] = useState<LatLngPoint>(DEFAULT_CENTER);
@@ -117,17 +143,48 @@ export default function App() {
   const [fitVersion, setFitVersion] = useState(0);
   const reanchoredRef = useRef(false);
 
+  const profileReady = isProfileReadyForAlerts(profile.name, profile.phone);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3000);
+    }, 3500);
+  }, []);
+
+  const showPushBanner = useCallback(
+    (payload: {
+      title: string;
+      body: string;
+      color: string;
+      alertId?: string;
+      isSos?: boolean;
+    }) => {
+      if (bannerTimerRef.current) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+      const id = `bnr-${Date.now()}`;
+      setPushBanner({ id, ...payload });
+      bannerTimerRef.current = window.setTimeout(() => {
+        setPushBanner((curr) => (curr?.id === id ? null : curr));
+      }, 6000);
+    },
+    []
+  );
+
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+    return () => {
+      if (bannerTimerRef.current) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
   }, []);
 
   const locationLabel =
     locationStatus === 'granted'
       ? detectedArea || 'Sua região (GPS)'
-      : profile.neighborhood;
+      : profile.neighborhood || 'Vila Madalena';
 
   const requestDeviceLocation = useCallback(
     (showFeedback = true) => {
@@ -319,12 +376,63 @@ export default function App() {
     [alertsInsideRadius]
   );
 
+  const requireProfile = useCallback(
+    (
+      message = 'Preencha seu primeiro nome e telefone para publicar avisos.'
+    ): boolean => {
+      if (isProfileReadyForAlerts(profile.name, profile.phone)) {
+        return true;
+      }
+      setHighlightProfileForm(true);
+      setActiveTab('perfil');
+      showToast(message);
+      return false;
+    },
+    [profile.name, profile.phone, showToast]
+  );
+
+  const notifyNewAlert = useCallback(
+    (alert: AlertItem) => {
+      const catMeta = CATEGORY_META[alert.category];
+      const title = alert.isSos
+        ? 'SOS Vizinhô · Emergência próxima'
+        : `Vizinhô · ${catMeta.shortLabel}: ${alert.subcategory}`;
+      const body = `${alert.title} — ${alert.streetName}`;
+
+      showPushBanner({
+        title,
+        body,
+        color: alert.isSos ? '#EF4444' : catMeta.color,
+        alertId: alert.id,
+        isSos: alert.isSos,
+      });
+
+      const prefKey: keyof NotificationPrefs = alert.isSos
+        ? 'sos'
+        : alert.category;
+      if (profile.notifications[prefKey]) {
+        void triggerDeviceNotification({
+          title,
+          body,
+          tag: alert.id,
+          isSos: alert.isSos,
+        });
+      }
+    },
+    [profile.notifications, showPushBanner]
+  );
+
   const handleOpenCreate = (cat: AlertCategory | null = null) => {
+    if (!requireProfile()) return;
     setCreateInitialCategory(cat);
     setCreateOpen(true);
   };
 
   const handlePublishAlert = (newAlert: AlertItem, newPet?: PetListing) => {
+    if (!requireProfile()) {
+      setCreateOpen(false);
+      return;
+    }
     setAlerts((prev) => [newAlert, ...prev]);
     if (newPet) {
       setPets((prev) => [newPet, ...prev]);
@@ -332,9 +440,28 @@ export default function App() {
     } else {
       showToast('Alerta publicado para os vizinhos próximos.');
     }
+    notifyNewAlert(newAlert);
     setSelectedAlertId(newAlert.id);
     setCategoryFilter('todos');
     setActiveTab('inicio');
+
+    if (
+      newAlert.category === 'servicos' &&
+      (newAlert.serviceType === 'agua' || newAlert.serviceType === 'luz') &&
+      newAlert.providerName
+    ) {
+      const providerMeta = SERVICE_TYPE_META[newAlert.serviceType].providers.find(
+        (p) => p.name === newAlert.providerName
+      );
+      setServiceContactInfo({
+        serviceType: newAlert.serviceType,
+        providerName: newAlert.providerName,
+        streetName: newAlert.streetName,
+        phone: providerMeta?.phone,
+        whatsapp: providerMeta?.whatsapp,
+        phoneNote: providerMeta?.phoneNote,
+      });
+    }
   };
 
   const handleVoteAlert = (
@@ -380,8 +507,16 @@ export default function App() {
   };
 
   const handleTriggerSos = () => {
+    if (
+      !requireProfile(
+        'Preencha nome e telefone antes do SOS. Em emergência imediata, ligue 190/193/192.'
+      )
+    ) {
+      return;
+    }
     const sosId = `sos-${Date.now()}`;
     const sosPos = offsetLatLng(mapCenter, 20, 15);
+    const firstName = profile.name.trim().split(' ')[0] || 'Vizinho';
     const sosAlert: AlertItem = {
       id: sosId,
       category: 'seguranca',
@@ -389,14 +524,17 @@ export default function App() {
       title: 'Pedido de SOS enviado pela sua região',
       description:
         'Alerta prioritário disparado via botão de pânico (2s). Vizinhos no raio e contatos de emergência foram notificados com localização aproximada.',
-      streetName: locationStatus === 'granted' ? 'Sua área aproximada (GPS)' : profile.baseStreet,
+      streetName:
+        locationStatus === 'granted'
+          ? 'Sua área aproximada (GPS)'
+          : profile.baseStreet || 'Sua área aproximada',
       neighborhood: locationLabel,
       distanceMeters: 20,
       createdAt: new Date().toISOString(),
       status: 'ativo',
       isSos: true,
-      authorName: `${profile.name.split(' ')[0]} (você)`,
-      authorInitials: profile.initials,
+      authorName: `${firstName} (você)`,
+      authorInitials: profile.initials || '?',
       location: { x: 50, y: 48, lat: sosPos.lat, lng: sosPos.lng },
       confirmations: 1,
       stillActiveVotes: 1,
@@ -405,6 +543,7 @@ export default function App() {
     };
 
     setAlerts((prev) => [sosAlert, ...prev]);
+    notifyNewAlert(sosAlert);
     setActiveSosAlertId(sosId);
     setSelectedAlertId(sosId);
     setSosModalOpen(true);
@@ -428,8 +567,8 @@ export default function App() {
     const newMsg: ChatMessage = {
       id: `msg-${Date.now()}`,
       groupId,
-      senderName: profile.name,
-      senderInitials: profile.initials,
+      senderName: profile.name.trim() || 'Vizinho',
+      senderInitials: profile.initials || '?',
       text,
       time: nowTime,
       isMe: true,
@@ -469,6 +608,60 @@ export default function App() {
         [key]: !prev.notifications[key],
       },
     }));
+  };
+
+  const handleSaveProfile = (updates: Partial<UserProfile>) => {
+    setProfile((prev) => ({
+      ...prev,
+      ...updates,
+    }));
+    setHighlightProfileForm(false);
+    showToast('Perfil salvo com sucesso.');
+  };
+
+  const handleRequestNotificationPermission = () => {
+    void requestMobileNotificationPermission().then((perm) => {
+      setNotificationPermission(perm);
+      if (perm === 'granted') {
+        showToast('Notificações ativadas no seu celular.');
+      } else if (perm === 'denied') {
+        showToast('Permissão bloqueada no navegador. Libere nas configurações do site.');
+      } else if (perm === 'unsupported') {
+        showToast('Este navegador não suporta notificações push locais.');
+      }
+    });
+  };
+
+  const handleTestNotification = () => {
+    const title = 'Vizinhô · Teste de notificação';
+    const body = 'Seus alertas no celular estão funcionando!';
+    showPushBanner({
+      title,
+      body,
+      color: '#0F766E',
+    });
+    if (notificationPermission === 'default') {
+      void requestMobileNotificationPermission().then((perm) => {
+        setNotificationPermission(perm);
+        if (perm === 'granted') {
+          void triggerDeviceNotification({
+            title,
+            body,
+            tag: 'vizinho-test',
+          });
+        }
+      });
+      return;
+    }
+    void triggerDeviceNotification({
+      title,
+      body,
+      tag: 'vizinho-test',
+    }).then((sent) => {
+      if (!sent && notificationPermission === 'denied') {
+        showToast('Libere as notificações nas configurações do navegador.');
+      }
+    });
   };
 
   const navItems: { id: AppTab; label: string; icon: React.ReactNode }[] = [
@@ -738,6 +931,12 @@ export default function App() {
           <ProfileView
             profile={profile}
             isDark={isDark}
+            highlightProfileForm={highlightProfileForm}
+            onClearHighlight={() => setHighlightProfileForm(false)}
+            notificationPermission={notificationPermission}
+            onRequestNotificationPermission={handleRequestNotificationPermission}
+            onTestNotification={handleTestNotification}
+            onSaveProfile={handleSaveProfile}
             onToggleTheme={() => setIsDark((d) => !d)}
             onChangeRadius={handleChangeRadius}
             onToggleNotification={handleToggleNotification}
@@ -813,13 +1012,21 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('perfil')}
-            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+            className={`relative flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
               activeTab === 'perfil'
                 ? 'text-[#0F766E] dark:text-[#2DD4BF]'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <User size={21} />
+            <span className="relative">
+              <User size={21} />
+              {!profileReady && (
+                <span
+                  aria-label="Perfil incompleto"
+                  className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#F59E0B] ring-2 ring-white dark:ring-[#161719]"
+                />
+              )}
+            </span>
             <span className="text-[10px] font-semibold mt-1 tracking-tight">Perfil</span>
           </button>
         </div>
@@ -829,8 +1036,9 @@ export default function App() {
       <CreateAlertModal
         open={createOpen}
         initialCategory={createInitialCategory}
-        authorName={`${profile.name.split(' ')[0]} (você)`}
-        authorInitials={profile.initials}
+        authorName={`${profile.name.trim().split(' ')[0] || 'Vizinho'} (você)`}
+        authorInitials={profile.initials || '?'}
+        authorPhone={profile.phone}
         defaultStreet={profile.baseStreet}
         neighborhood={locationLabel}
         userCenter={mapCenter}
@@ -844,14 +1052,89 @@ export default function App() {
         onClose={() => setSosModalOpen(false)}
         onResolve={handleResolveSos}
         radiusMeters={profile.radiusMeters}
-        streetName={locationStatus === 'granted' ? 'Sua área aproximada (GPS)' : profile.baseStreet}
+        streetName={
+          locationStatus === 'granted'
+            ? 'Sua área aproximada (GPS)'
+            : profile.baseStreet || 'Sua área aproximada'
+        }
       />
+
+      {/* Utility Provider Contact Pop-up (Água / Luz) */}
+      <ServiceContactModal
+        info={serviceContactInfo}
+        onClose={() => setServiceContactInfo(null)}
+      />
+
+      {/* In-App Mobile Notification Banner */}
+      {pushBanner && (
+        <div
+          role="status"
+          aria-live="assertive"
+          className="fixed top-16 sm:top-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/90 dark:border-white/12 shadow-2xl p-3.5 animate-sheet-in"
+        >
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (pushBanner.alertId) {
+                  setSelectedAlertId(pushBanner.alertId);
+                  setActiveTab('inicio');
+                }
+                setPushBanner(null);
+              }}
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white cursor-pointer"
+              style={{ backgroundColor: pushBanner.color }}
+              aria-label="Ver alerta no mapa"
+            >
+              <BellRing size={19} className={pushBanner.isSos ? 'animate-pulse' : ''} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (pushBanner.alertId) {
+                    setSelectedAlertId(pushBanner.alertId);
+                    setActiveTab('inicio');
+                  }
+                  setPushBanner(null);
+                }}
+                className="text-left w-full cursor-pointer"
+              >
+                <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                  {pushBanner.title}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">
+                  {pushBanner.body}
+                </p>
+              </button>
+              {notificationPermission === 'default' && (
+                <button
+                  type="button"
+                  onClick={handleRequestNotificationPermission}
+                  className="mt-2 min-h-[34px] px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D645D] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <BellRing size={13} />
+                  <span>Ativar no celular</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setPushBanner(null)}
+              aria-label="Fechar notificação"
+              className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast Feedback */}
       {toast && (
-        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-xl flex items-center gap-2 whitespace-nowrap animate-sheet-in">
-          <CheckCircle2 size={16} className="text-[#10B981]" />
-          <span>{toast}</span>
+        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-xl flex items-center gap-2 animate-sheet-in">
+          <CheckCircle2 size={16} className="text-[#10B981] shrink-0" />
+          <span className="truncate">{toast}</span>
         </div>
       )}
     </div>

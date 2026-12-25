@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellRing,
   Code2,
   Copy,
   Check,
@@ -11,6 +12,10 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
+  Plus,
+  Trash2,
+  AlertCircle,
+  Smartphone,
 } from 'lucide-react';
 import {
   MonitoringRadius,
@@ -21,10 +26,22 @@ import {
   FIRESTORE_SCHEMA_SQL,
   FOLDER_STRUCTURE_TREE,
 } from '../data/mockData';
+import {
+  formatPhoneBR,
+  getInitials,
+  isProfileReadyForAlerts,
+  MobileNotificationPermission,
+} from '../utils/notifications';
 
 interface ProfileViewProps {
   profile: UserProfile;
   isDark: boolean;
+  highlightProfileForm?: boolean;
+  onClearHighlight?: () => void;
+  notificationPermission: MobileNotificationPermission;
+  onRequestNotificationPermission: () => void;
+  onTestNotification: () => void;
+  onSaveProfile: (updates: Partial<UserProfile>) => void;
   onToggleTheme: () => void;
   onChangeRadius: (radius: MonitoringRadius) => void;
   onToggleNotification: (key: keyof NotificationPrefs) => void;
@@ -78,13 +95,98 @@ const NOTIF_OPTIONS: {
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   isDark,
+  highlightProfileForm = false,
+  onClearHighlight,
+  notificationPermission,
+  onRequestNotificationPermission,
+  onTestNotification,
+  onSaveProfile,
   onToggleTheme,
   onChangeRadius,
   onToggleNotification,
   alertsInsideRadiusCount,
 }) => {
+  const [nameInput, setNameInput] = useState(profile.name);
+  const [phoneInput, setPhoneInput] = useState(profile.phone);
+  const [neighborhoodInput, setNeighborhoodInput] = useState(profile.neighborhood);
+  const [streetInput, setStreetInput] = useState(profile.baseStreet);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactRelation, setContactRelation] = useState('');
+
   const [showDocs, setShowDocs] = useState(false);
   const [copiedKey, setCopiedKey] = useState<'tree' | 'schema' | null>(null);
+
+  const nameRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setNameInput(profile.name);
+    setPhoneInput(profile.phone);
+    setNeighborhoodInput(profile.neighborhood);
+    setStreetInput(profile.baseStreet);
+  }, [profile.name, profile.phone, profile.neighborhood, profile.baseStreet]);
+
+  useEffect(() => {
+    if (highlightProfileForm) {
+      nameRef.current?.focus();
+    }
+  }, [highlightProfileForm]);
+
+  const profileComplete = isProfileReadyForAlerts(profile.name, profile.phone);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = nameInput.trim();
+    const digits = phoneInput.replace(/\D/g, '');
+
+    if (cleanName.length < 2) {
+      setFormError('Informe seu primeiro nome (mínimo 2 letras).');
+      nameRef.current?.focus();
+      return;
+    }
+    if (digits.length < 10) {
+      setFormError('Informe um telefone válido com DDD (ex: (11) 99999-9999).');
+      return;
+    }
+
+    setFormError(null);
+    onSaveProfile({
+      name: cleanName,
+      phone: formatPhoneBR(digits),
+      initials: getInitials(cleanName),
+      neighborhood: neighborhoodInput.trim(),
+      baseStreet: streetInput.trim(),
+    });
+    onClearHighlight?.();
+    setSavedFeedback(true);
+    window.setTimeout(() => setSavedFeedback(false), 2600);
+  };
+
+  const handleAddContact = (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = contactPhone.replace(/\D/g, '');
+    if (!contactName.trim() || digits.length < 8) return;
+    const next = [
+      ...profile.emergencyContacts,
+      {
+        name: contactName.trim(),
+        phone: formatPhoneBR(digits),
+        relation: contactRelation.trim() || 'Contato',
+      },
+    ];
+    onSaveProfile({ emergencyContacts: next });
+    setContactName('');
+    setContactPhone('');
+    setContactRelation('');
+  };
+
+  const handleRemoveContact = (idx: number) => {
+    const next = profile.emergencyContacts.filter((_, i) => i !== idx);
+    onSaveProfile({ emergencyContacts: next });
+  };
 
   const handleCopy = async (content: string, key: 'tree' | 'schema') => {
     try {
@@ -102,14 +204,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <div className="w-14 h-14 rounded-2xl bg-[#0F766E] text-white font-display text-lg font-bold flex items-center justify-center shrink-0">
-            {profile.initials}
+            {profile.initials || '?'}
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              {profile.name}
+              {profileComplete ? profile.name : 'Complete seu perfil'}
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              {profile.baseStreet} · {profile.neighborhood}
+              {profileComplete
+                ? `${profile.phone}${profile.neighborhood ? ` · ${profile.neighborhood}` : ''}`
+                : 'Informe seu primeiro nome e telefone para publicar avisos'}
             </p>
           </div>
         </div>
@@ -123,6 +227,133 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <span>{isDark ? 'Usar modo claro' : 'Usar modo escuro'}</span>
         </button>
       </div>
+
+      {/* Required Profile Form (First Name + Phone) */}
+      <form
+        onSubmit={handleSave}
+        className={`rounded-2xl bg-white dark:bg-[#1C1D1F] p-5 space-y-4 transition-all ${
+          highlightProfileForm && !profileComplete
+            ? 'ring-2 ring-[#EF4444] shadow-md'
+            : 'border border-slate-200/75 dark:border-white/8'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Seus dados para publicação
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Para evitar trotes, só é possível publicar avisos ou pets após preencher primeiro nome e telefone.
+            </p>
+          </div>
+          {profileComplete ? (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#10B981]">
+              <Check size={14} /> Pronto para avisar
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#EF4444]">
+              <AlertCircle size={14} /> Pendente
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label
+              htmlFor="profile-name"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
+            >
+              Primeiro nome <span className="text-[#EF4444]">*</span>
+            </label>
+            <input
+              ref={nameRef}
+              id="profile-name"
+              type="text"
+              value={nameInput}
+              onChange={(e) => {
+                setNameInput(e.target.value);
+                setFormError(null);
+              }}
+              placeholder="Ex: Ana"
+              autoComplete="given-name"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="profile-phone"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
+            >
+              Telefone / WhatsApp <span className="text-[#EF4444]">*</span>
+            </label>
+            <input
+              id="profile-phone"
+              type="tel"
+              inputMode="tel"
+              value={phoneInput}
+              onChange={(e) => {
+                setPhoneInput(formatPhoneBR(e.target.value));
+                setFormError(null);
+              }}
+              placeholder="(11) 99999-9999"
+              autoComplete="tel"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="profile-neighborhood"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              Bairro (opcional)
+            </label>
+            <input
+              id="profile-neighborhood"
+              type="text"
+              value={neighborhoodInput}
+              onChange={(e) => setNeighborhoodInput(e.target.value)}
+              placeholder="Ex: Centro"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="profile-street"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              Rua de referência, sem número (opcional)
+            </label>
+            <input
+              id="profile-street"
+              type="text"
+              value={streetInput}
+              onChange={(e) => setStreetInput(e.target.value)}
+              placeholder="Ex: Rua das Flores"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+            />
+          </div>
+        </div>
+
+        {formError && (
+          <p className="text-xs font-semibold text-[#EF4444]">{formError}</p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Seu telefone fica salvo localmente neste aparelho e nunca exibimos o número da sua casa.
+          </span>
+          <button
+            type="submit"
+            className="min-h-[44px] px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D645D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Check size={16} />
+            <span>{savedFeedback ? 'Dados salvos!' : 'Salvar perfil'}</span>
+          </button>
+        </div>
+      </form>
 
       {/* Monitoring Radius & Privacy */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -170,7 +401,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </h2>
           </div>
           <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 mt-3">
-            {profile.baseStreet}, {profile.neighborhood}
+            {profile.baseStreet || profile.neighborhood
+              ? [profile.baseStreet, profile.neighborhood].filter(Boolean).join(', ')
+              : 'Usando área aproximada do GPS'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
             Por segurança, o número da sua casa nunca é exibido nos alertas públicos. Vizinhos veem apenas a rua ou um raio aproximado no mapa.
@@ -178,17 +411,72 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* Granular Push Preferences */}
+      {/* Mobile Notification Activation & Granular Push Preferences */}
       <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-5">
         <div className="flex items-center gap-2 mb-1">
           <Bell size={17} className="text-[#0F766E]" />
           <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            Preferências de notificações push
+            Notificações no celular
           </h2>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-          Personalize quais categorias podem interromper você (ex: silenciar obras, manter SOS e clima ativos).
+          Toda vez que um aviso for publicado, disparamos um alerta com vibração e notificação no aparelho.
         </p>
+
+        {/* Device Permission Box */}
+        <div className="mb-5 p-4 rounded-2xl bg-[#F8F9FA] dark:bg-[#25272A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                notificationPermission === 'granted'
+                  ? 'bg-[#10B981]/15 text-[#10B981]'
+                  : notificationPermission === 'denied'
+                    ? 'bg-[#EF4444]/15 text-[#EF4444]'
+                    : 'bg-[#0F766E]/12 text-[#0F766E] dark:text-[#5EEAD4]'
+              }`}
+            >
+              <Smartphone size={19} />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                {notificationPermission === 'granted'
+                  ? 'Notificações ativas neste aparelho'
+                  : notificationPermission === 'denied'
+                    ? 'Notificações bloqueadas no navegador'
+                    : notificationPermission === 'unsupported'
+                      ? 'Notificação nativa indisponível aqui'
+                      : 'Ativar notificações push no celular'}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {notificationPermission === 'granted'
+                  ? 'Você receberá alertas em tempo real com som/vibração.'
+                  : notificationPermission === 'denied'
+                    ? 'Libere a permissão nas configurações do navegador para receber no Android/iOS.'
+                    : 'Exibiremos alertas internos no app mesmo se as notificações do sistema estiverem desligadas.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {notificationPermission === 'default' && (
+              <button
+                type="button"
+                onClick={onRequestNotificationPermission}
+                className="min-h-[40px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D645D] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <BellRing size={14} />
+                <span>Ativar agora</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onTestNotification}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#1C1D1F] border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Testar alerta
+            </button>
+          </div>
+        </div>
 
         <div className="divide-y divide-slate-100 dark:divide-white/8">
           {NOTIF_OPTIONS.map((item) => {
@@ -234,32 +522,81 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* Emergency Contacts */}
-      <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-5">
-        <div className="flex items-center gap-2 mb-3">
+      {/* Emergency Contacts (starts blank, editable) */}
+      <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-5 space-y-4">
+        <div className="flex items-center gap-2">
           <Users size={17} className="text-[#EF4444]" />
           <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
             Contatos acionados no botão SOS
           </h2>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {profile.emergencyContacts.map((c) => (
-            <div
-              key={c.phone}
-              className="rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] p-3.5"
-            >
-              <div className="text-xs text-[#0F766E] dark:text-[#5EEAD4] font-semibold">
-                {c.relation}
+
+        {profile.emergencyContacts.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {profile.emergencyContacts.map((c, idx) => (
+              <div
+                key={`${c.phone}-${idx}`}
+                className="rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] p-3.5 flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs text-[#0F766E] dark:text-[#5EEAD4] font-semibold">
+                    {c.relation}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 truncate">
+                    {c.name}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {c.phone}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveContact(idx)}
+                  aria-label={`Remover contato ${c.name}`}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer shrink-0"
+                >
+                  <Trash2 size={14} />
+                </button>
               </div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                {c.name}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                {c.phone}
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Nenhum contato de emergência cadastrado ainda. Adicione familiares ou o síndico abaixo.
+          </p>
+        )}
+
+        <form onSubmit={handleAddContact} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_140px_auto] gap-2.5">
+          <input
+            type="text"
+            value={contactName}
+            onChange={(e) => setContactName(e.target.value)}
+            placeholder="Nome do contato"
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+          />
+          <input
+            type="tel"
+            inputMode="tel"
+            value={contactPhone}
+            onChange={(e) => setContactPhone(formatPhoneBR(e.target.value))}
+            placeholder="(11) 99999-9999"
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+          />
+          <input
+            type="text"
+            value={contactRelation}
+            onChange={(e) => setContactRelation(e.target.value)}
+            placeholder="Parentesco"
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+          />
+          <button
+            type="submit"
+            className="min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-[#0F766E] hover:text-white text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus size={14} />
+            <span>Adicionar</span>
+          </button>
+        </form>
       </div>
 
       {/* Expandable Architecture & Schema Reference */}
