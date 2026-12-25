@@ -221,6 +221,9 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         collarInfo: collarInfo.trim() || undefined,
         location: { x: jitterX, y: jitterY, lat: approxLatLng.lat, lng: approxLatLng.lng },
         alertCount: 1,
+        createdAt: nowIso,
+        lastCheckedAt: nowIso,
+        createdByPhone: authorPhone.replace(/\D/g, ''),
       };
 
       const petAlert: AlertItem = {
@@ -311,6 +314,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
       neighborhood,
       distanceMeters: baseCoord.dist,
       createdAt: nowIso,
+      lastCheckedAt: category === 'obras' ? nowIso : undefined,
       status: 'ativo',
       photoUrl: photoUrl || undefined,
       photoAlt: finalTitle,

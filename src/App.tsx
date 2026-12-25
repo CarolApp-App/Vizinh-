@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ALERT_TTL_MS,
   AlertCategory,
   AlertItem,
   AppTab,
@@ -22,9 +23,11 @@ import {
   MonitoringRadius,
   NeighborGroup,
   NotificationPrefs,
+  PET_CHECKIN_MS,
   PetListing,
   SERVICE_TYPE_META,
   UserProfile,
+  WORKS_CHECKIN_MS,
 } from './types/vizinho';
 import {
   EMERGENCY_CONTACTS,
@@ -39,6 +42,8 @@ import { GeolocationStatus, NeighborhoodMap } from './components/NeighborhoodMap
 import { AlertCard } from './components/AlertCard';
 import { CreateAlertModal } from './components/CreateAlertModal';
 import { ServiceContactInfo, ServiceContactModal } from './components/ServiceContactModal';
+import { PetCheckinModal } from './components/PetCheckinModal';
+import { WorksCheckinModal } from './components/WorksCheckinModal';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
@@ -79,6 +84,72 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
+function filterActiveAlerts(list: AlertItem[], nowMs = Date.now()): AlertItem[] {
+  return list.filter((alert) => {
+    // Lost/found pets follow the 3-day renewal check-in; Obras persist with a 10-day check-in
+    if (alert.category === 'pets' || alert.petId || alert.category === 'obras') {
+      return true;
+    }
+    const createdMs = new Date(alert.createdAt).getTime();
+    if (!Number.isFinite(createdMs)) return true;
+    return nowMs - createdMs < ALERT_TTL_MS;
+  });
+}
+
+function findPetDueForCheckin(
+  pets: PetListing[],
+  userPhone: string,
+  dismissedIds: string[],
+  nowMs = Date.now()
+): PetListing | null {
+  const userDigits = userPhone.replace(/\D/g, '');
+  const dismissed = new Set(dismissedIds);
+
+  for (const pet of pets) {
+    if (pet.status !== 'perdido') continue;
+    if (dismissed.has(pet.id)) continue;
+
+    const isAuthor = pet.createdByPhone
+      ? userDigits.length >= 10 && pet.createdByPhone === userDigits
+      : pet.ownerName.includes('(você)');
+    if (!isAuthor) continue;
+
+    const refIso = pet.lastCheckedAt || pet.createdAt;
+    if (!refIso) continue;
+    const refMs = new Date(refIso).getTime();
+    if (!Number.isFinite(refMs)) continue;
+
+    if (nowMs - refMs >= PET_CHECKIN_MS) {
+      return pet;
+    }
+  }
+  return null;
+}
+
+function findWorkDueForCheckin(
+  alerts: AlertItem[],
+  dismissedIds: string[],
+  nowMs = Date.now()
+): AlertItem | null {
+  const dismissed = new Set(dismissedIds);
+
+  for (const alert of alerts) {
+    if (alert.category !== 'obras') continue;
+    if (alert.status !== 'ativo' && alert.status !== 'verificacao') continue;
+    if (dismissed.has(alert.id)) continue;
+
+    const refIso = alert.lastCheckedAt || alert.createdAt;
+    if (!refIso) continue;
+    const refMs = new Date(refIso).getTime();
+    if (!Number.isFinite(refMs)) continue;
+
+    if (nowMs - refMs >= WORKS_CHECKIN_MS) {
+      return alert;
+    }
+  }
+  return null;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('inicio');
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -93,7 +164,7 @@ export default function App() {
   });
 
   const [alerts, setAlerts] = useState<AlertItem[]>(() =>
-    loadJson<AlertItem[]>(STORAGE_KEYS.alerts, INITIAL_ALERTS)
+    filterActiveAlerts(loadJson<AlertItem[]>(STORAGE_KEYS.alerts, INITIAL_ALERTS))
   );
   const [pets, setPets] = useState<PetListing[]>(() =>
     loadJson<PetListing[]>(STORAGE_KEYS.pets, INITIAL_PETS)
@@ -121,6 +192,11 @@ export default function App() {
   const [activeSosAlertId, setActiveSosAlertId] = useState<string | null>(null);
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [serviceContactInfo, setServiceContactInfo] = useState<ServiceContactInfo | null>(null);
+  const [dismissedCheckinIds, setDismissedCheckinIds] = useState<string[]>([]);
+  const [dismissedWorkIds, setDismissedWorkIds] = useState<string[]>([]);
+  const [checkinTick, setCheckinTick] = useState(0);
+  const notifiedCheckinRef = useRef<Set<string>>(new Set());
+  const notifiedWorkCheckinRef = useRef<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
   const [highlightProfileForm, setHighlightProfileForm] = useState(false);
   const [notificationPermission, setNotificationPermission] =
@@ -180,6 +256,80 @@ export default function App() {
       }
     };
   }, []);
+
+  // Auto-expire non-pet alerts after 12 hours and periodically re-check 3-day pet renewals
+  useEffect(() => {
+    const runSweep = () => {
+      const nowMs = Date.now();
+      setAlerts((prev) => {
+        const next = filterActiveAlerts(prev, nowMs);
+        if (next.length === prev.length) return prev;
+        const keptIds = new Set(next.map((a) => a.id));
+        setSelectedAlertId((curr) => (curr && !keptIds.has(curr) ? null : curr));
+        setActiveSosAlertId((curr) => {
+          if (curr && !keptIds.has(curr)) {
+            setSosModalOpen(false);
+            return null;
+          }
+          return curr;
+        });
+        return next;
+      });
+      setCheckinTick((t) => t + 1);
+    };
+
+    const interval = window.setInterval(runSweep, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const petDueForCheckin = useMemo(
+    () =>
+      findPetDueForCheckin(
+        pets,
+        profile.phone,
+        dismissedCheckinIds,
+        Date.now() + checkinTick * 0
+      ),
+    [pets, profile.phone, dismissedCheckinIds, checkinTick]
+  );
+
+  useEffect(() => {
+    if (!petDueForCheckin) return;
+    if (notifiedCheckinRef.current.has(petDueForCheckin.id)) return;
+    notifiedCheckinRef.current.add(petDueForCheckin.id);
+
+    if (profile.notifications.pets) {
+      void triggerDeviceNotification({
+        title: `Vizinhô · Verificação de ${petDueForCheckin.name}`,
+        body: `${petDueForCheckin.name} já foi encontrado? Toque para atualizar ou renovar o aviso por mais 3 dias.`,
+        tag: `pet-checkin-${petDueForCheckin.id}`,
+      });
+    }
+  }, [petDueForCheckin, profile.notifications.pets]);
+
+  const workDueForCheckin = useMemo(
+    () =>
+      findWorkDueForCheckin(
+        alerts,
+        dismissedWorkIds,
+        Date.now() + checkinTick * 0
+      ),
+    [alerts, dismissedWorkIds, checkinTick]
+  );
+
+  useEffect(() => {
+    if (!workDueForCheckin) return;
+    if (notifiedWorkCheckinRef.current.has(workDueForCheckin.id)) return;
+    notifiedWorkCheckinRef.current.add(workDueForCheckin.id);
+
+    if (profile.notifications.obras) {
+      void triggerDeviceNotification({
+        title: 'Vizinhô · Verificação de obra',
+        body: `A obra em ${workDueForCheckin.streetName} ainda existe? Confirme para atualizar os vizinhos.`,
+        tag: `work-checkin-${workDueForCheckin.id}`,
+      });
+    }
+  }, [workDueForCheckin, profile.notifications.obras]);
 
   const locationLabel =
     locationStatus === 'granted'
@@ -591,6 +741,145 @@ export default function App() {
   const handleOpenPetFromFeed = (petId: string) => {
     setFocusedPetId(petId);
     setActiveTab('pets');
+  };
+
+  const handleConfirmPetFound = (petId: string) => {
+    const nowIso = new Date().toISOString();
+    const targetPet = pets.find((p) => p.id === petId);
+    setPets((prev) =>
+      prev.map((p) =>
+        p.id === petId
+          ? {
+              ...p,
+              status: 'encontrado',
+              lastCheckedAt: nowIso,
+              lastSeenTime: 'Encontrado!',
+            }
+          : p
+      )
+    );
+    setAlerts((prev) =>
+      prev.map((a) =>
+        a.petId === petId
+          ? {
+              ...a,
+              status: 'resolvido',
+              subcategory: 'Animal encontrado',
+              userVote: 'resolved',
+            }
+          : a
+      )
+    );
+    notifiedCheckinRef.current.delete(petId);
+    showToast(
+      `Que ótima notícia! ${targetPet?.name || 'O pet'} foi marcado como encontrado.`
+    );
+  };
+
+  const handleRenewPetAlert = (petId: string) => {
+    const nowIso = new Date().toISOString();
+    const targetPet = pets.find((p) => p.id === petId);
+    setPets((prev) =>
+      prev.map((p) =>
+        p.id === petId
+          ? {
+              ...p,
+              lastCheckedAt: nowIso,
+              lastSeenTime: 'Renovado agora',
+              alertCount: (p.alertCount || 1) + 1,
+            }
+          : p
+      )
+    );
+    setAlerts((prev) => {
+      const existing = prev.find((a) => a.petId === petId);
+      if (existing) {
+        const refreshed: AlertItem = {
+          ...existing,
+          createdAt: nowIso,
+          status: 'ativo',
+          stillActiveVotes: existing.stillActiveVotes + 1,
+        };
+        return [refreshed, ...prev.filter((a) => a.id !== existing.id)];
+      }
+      if (!targetPet) return prev;
+      const recreated: AlertItem = {
+        id: `alt-renew-${Date.now()}`,
+        category: 'pets',
+        subcategory: 'Animal perdido',
+        title: `${targetPet.name} — ${targetPet.breed} perdido`,
+        description: targetPet.description,
+        streetName: targetPet.lastSeenStreet,
+        neighborhood: locationLabel,
+        distanceMeters: targetPet.distanceMeters,
+        createdAt: nowIso,
+        status: 'ativo',
+        photoUrl: targetPet.photoUrl,
+        photoAlt: targetPet.photoAlt,
+        authorName: targetPet.ownerName,
+        authorInitials: profile.initials || '?',
+        location: targetPet.location,
+        confirmations: 1,
+        stillActiveVotes: 1,
+        resolvedVotes: 0,
+        falseAlarmVotes: 0,
+        petId: targetPet.id,
+      };
+      return [recreated, ...prev];
+    });
+    notifiedCheckinRef.current.delete(petId);
+    showToast(
+      `Aviso de ${targetPet?.name || 'seu pet'} renovado por mais 3 dias.`
+    );
+  };
+
+  const handleRemindPetLater = (petId: string) => {
+    setDismissedCheckinIds((prev) =>
+      prev.includes(petId) ? prev : [...prev, petId]
+    );
+  };
+
+  const handleConfirmWorkActive = (alertId: string) => {
+    const nowIso = new Date().toISOString();
+    setAlerts((prev) =>
+      prev.map((a) =>
+        a.id === alertId
+          ? {
+              ...a,
+              lastCheckedAt: nowIso,
+              status: 'ativo',
+              stillActiveVotes: a.stillActiveVotes + 1,
+            }
+          : a
+      )
+    );
+    notifiedWorkCheckinRef.current.delete(alertId);
+    showToast('Obra confirmada como ativa. Nova verificação em 10 dias.');
+  };
+
+  const handleConfirmWorkFinished = (alertId: string) => {
+    const nowIso = new Date().toISOString();
+    setAlerts((prev) =>
+      prev.map((a) =>
+        a.id === alertId
+          ? {
+              ...a,
+              lastCheckedAt: nowIso,
+              status: 'resolvido',
+              resolvedVotes: a.resolvedVotes + 1,
+              userVote: 'resolved',
+            }
+          : a
+      )
+    );
+    notifiedWorkCheckinRef.current.delete(alertId);
+    showToast('Obrigado! Obra marcada como concluída.');
+  };
+
+  const handleRemindWorkLater = (alertId: string) => {
+    setDismissedWorkIds((prev) =>
+      prev.includes(alertId) ? prev : [...prev, alertId]
+    );
   };
 
   const handleChangeRadius = (radiusMeters: MonitoringRadius) => {
@@ -1063,6 +1352,33 @@ export default function App() {
       <ServiceContactModal
         info={serviceContactInfo}
         onClose={() => setServiceContactInfo(null)}
+      />
+
+      {/* Lost Pet 3-Day Check-in Pop-up (only for the author of the alert) */}
+      <PetCheckinModal
+        pet={
+          !serviceContactInfo && !createOpen && !sosModalOpen
+            ? petDueForCheckin
+            : null
+        }
+        onConfirmFound={handleConfirmPetFound}
+        onRenewAlert={handleRenewPetAlert}
+        onRemindLater={handleRemindPetLater}
+      />
+
+      {/* Persistent Obras 10-Day Check-in Pop-up */}
+      <WorksCheckinModal
+        alert={
+          !serviceContactInfo &&
+          !createOpen &&
+          !sosModalOpen &&
+          !petDueForCheckin
+            ? workDueForCheckin
+            : null
+        }
+        onConfirmActive={handleConfirmWorkActive}
+        onConfirmFinished={handleConfirmWorkFinished}
+        onRemindLater={handleRemindWorkLater}
       />
 
       {/* In-App Mobile Notification Banner */}

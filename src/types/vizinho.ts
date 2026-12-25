@@ -341,7 +341,12 @@ export interface AlertItem {
   petId?: string;
   serviceType?: ServiceType;
   providerName?: string;
+  lastCheckedAt?: string;
 }
+
+export const ALERT_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+export const PET_CHECKIN_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+export const WORKS_CHECKIN_MS = 10 * 24 * 60 * 60 * 1000; // 10 days
 
 export interface PetListing {
   id: string;
@@ -361,6 +366,9 @@ export interface PetListing {
   collarInfo?: string;
   location: GeoPoint;
   alertCount?: number;
+  createdAt?: string;
+  lastCheckedAt?: string;
+  createdByPhone?: string;
 }
 
 export interface NeighborGroup {
