@@ -95,9 +95,192 @@ h1, h2, h3, h4, .font-display {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-sheet-in,
-  .animate-sos-ring {
-    animation: none;
+  .animate-sos-ring,
+  .splash-head,
+  .splash-eyes,
+  .splash-arm-phone,
+  .splash-thumb,
+  .splash-tap-ripple,
+  .splash-pin-pop,
+  .splash-scan-left,
+  .splash-scan-right,
+  .splash-brand-reveal {
+    animation: none !important;
   }
+}
+
+/* Vizinhô Opening Splash Choreography (~3.2s) */
+@keyframes splashHeadTurn {
+  0% {
+    transform: translate(0px, 0px) rotate(0deg);
+  }
+  12%, 25% {
+    transform: translate(-4px, 0px) rotate(-7deg);
+  }
+  38%, 50% {
+    transform: translate(4px, 0px) rotate(7deg);
+  }
+  63%, 100% {
+    transform: translate(3px, 3px) rotate(5deg);
+  }
+}
+
+@keyframes splashEyesShift {
+  0% {
+    transform: translate(0px, 0px);
+  }
+  12%, 25% {
+    transform: translate(-5.5px, 0px);
+  }
+  38%, 50% {
+    transform: translate(5.5px, 0px);
+  }
+  63%, 100% {
+    transform: translate(3.5px, 2px);
+  }
+}
+
+@keyframes splashScanLeft {
+  0%, 7%, 29%, 100% {
+    opacity: 0;
+    transform: translateX(4px) scale(0.8);
+  }
+  14%, 24% {
+    opacity: 0.9;
+    transform: translateX(-2px) scale(1);
+  }
+}
+
+@keyframes splashScanRight {
+  0%, 33%, 54%, 100% {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.8);
+  }
+  40%, 49% {
+    opacity: 0.9;
+    transform: translateX(2px) scale(1);
+  }
+}
+
+@keyframes splashArmPhone {
+  0%, 45% {
+    transform: translate(-4px, 46px) rotate(32deg);
+    opacity: 0.92;
+  }
+  62%, 100% {
+    transform: translate(0px, 0px) rotate(-6deg);
+    opacity: 1;
+  }
+}
+
+@keyframes splashThumbTap {
+  0%, 64% {
+    transform: translate(7px, 6px) scale(1);
+    opacity: 0;
+  }
+  68% {
+    opacity: 1;
+    transform: translate(5px, 4px) scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(0.92);
+  }
+  84%, 100% {
+    opacity: 1;
+    transform: translate(2px, 2px) scale(1);
+  }
+}
+
+@keyframes splashTapRipple {
+  0%, 71% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  75% {
+    opacity: 0.95;
+    transform: scale(0.8);
+  }
+  96%, 100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+@keyframes splashPinPop {
+  0%, 73% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.35);
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(-5px) scale(1.06);
+  }
+  92%, 100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+@keyframes splashBrandReveal {
+  0%, 10% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  30%, 100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+}
+
+.splash-head {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: splashHeadTurn 3.1s cubic-bezier(0.34, 0.08, 0.25, 1) forwards;
+}
+
+.splash-eyes {
+  animation: splashEyesShift 3.1s cubic-bezier(0.34, 0.08, 0.25, 1) forwards;
+}
+
+.splash-scan-left {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: splashScanLeft 3.1s ease-in-out forwards;
+}
+
+.splash-scan-right {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: splashScanRight 3.1s ease-in-out forwards;
+}
+
+.splash-arm-phone {
+  transform-box: fill-box;
+  transform-origin: 20% 90%;
+  animation: splashArmPhone 3.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.splash-thumb {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: splashThumbTap 3.1s ease-out forwards;
+}
+
+.splash-tap-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: splashTapRipple 3.1s ease-out forwards;
+}
+
+.splash-pin-pop {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: splashPinPop 3.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.splash-brand-reveal {
+  animation: splashBrandReveal 1s ease-out forwards;
 }
 
 .vizinho-leaflet-pin,

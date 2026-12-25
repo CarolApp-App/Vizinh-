@@ -44,6 +44,7 @@ import { CreateAlertModal } from './components/CreateAlertModal';
 import { ServiceContactInfo, ServiceContactModal } from './components/ServiceContactModal';
 import { PetCheckinModal } from './components/PetCheckinModal';
 import { WorksCheckinModal } from './components/WorksCheckinModal';
+import { SplashIntro } from './components/SplashIntro';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
@@ -187,6 +188,7 @@ export default function App() {
   const [activeGroupId, setActiveGroupId] = useState<string>(INITIAL_GROUPS[0].id);
 
   // Modal & SOS state
+  const [showSplash, setShowSplash] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [createInitialCategory, setCreateInitialCategory] = useState<AlertCategory | null>(null);
   const [activeSosAlertId, setActiveSosAlertId] = useState<string | null>(null);
@@ -220,6 +222,10 @@ export default function App() {
   const reanchoredRef = useRef(false);
 
   const profileReady = isProfileReadyForAlerts(profile.name, profile.phone);
+
+  const handleFinishSplash = useCallback(() => {
+    setShowSplash(false);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1357,7 +1363,7 @@ export default function App() {
       {/* Lost Pet 3-Day Check-in Pop-up (only for the author of the alert) */}
       <PetCheckinModal
         pet={
-          !serviceContactInfo && !createOpen && !sosModalOpen
+          !showSplash && !serviceContactInfo && !createOpen && !sosModalOpen
             ? petDueForCheckin
             : null
         }
@@ -1369,6 +1375,7 @@ export default function App() {
       {/* Persistent Obras 10-Day Check-in Pop-up */}
       <WorksCheckinModal
         alert={
+          !showSplash &&
           !serviceContactInfo &&
           !createOpen &&
           !sosModalOpen &&
@@ -1453,6 +1460,9 @@ export default function App() {
           <span className="truncate">{toast}</span>
         </div>
       )}
+
+      {/* Opening Splash Animation */}
+      {showSplash && <SplashIntro onFinish={handleFinishSplash} />}
     </div>
   );
 }
