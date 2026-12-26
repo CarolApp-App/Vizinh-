@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   BellRing,
+  HelpCircle,
   X,
 } from 'lucide-react';
 import {
@@ -48,6 +49,7 @@ import { WorksCheckinModal } from './components/WorksCheckinModal';
 import { SplashIntro } from './components/SplashIntro';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
+import { HowToUseModal } from './components/HowToUseModal';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
 import { ProfileView } from './components/ProfileView';
@@ -250,6 +252,7 @@ export default function App() {
   const [createInitialCategory, setCreateInitialCategory] = useState<AlertCategory | null>(null);
   const [activeSosAlertId, setActiveSosAlertId] = useState<string | null>(null);
   const [sosModalOpen, setSosModalOpen] = useState(false);
+  const [howToUseOpen, setHowToUseOpen] = useState(false);
   const [serviceContactInfo, setServiceContactInfo] = useState<ServiceContactInfo | null>(null);
   const [dismissedCheckinIds, setDismissedCheckinIds] = useState<string[]>([]);
   const [dismissedWorkIds, setDismissedWorkIds] = useState<string[]>([]);
@@ -1039,15 +1042,15 @@ export default function App() {
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
       {/* Clean 3-Zone Top Navigation Bar (Desktop) & Compact Top Bar (Mobile) */}
       <header className="sticky top-0 z-40 h-14 sm:h-16 bg-white/90 dark:bg-[#161719]/90 backdrop-blur-md border-b border-slate-200/75 dark:border-white/8">
-        <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+        <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 lg:gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('inicio')}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-lg"
+            className="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-lg"
           >
-            <VizinhoLogo size={32} />
-            <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            <VizinhoLogo size={28} />
+            <span className="font-display text-base sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               Vizinhô
             </span>
           </button>
@@ -1086,6 +1089,15 @@ export default function App() {
               onInstalledToast={showToast}
             />
             <div className="lg:hidden flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setHowToUseOpen(true)}
+                aria-label="Como Usar o Vizinhô"
+                className="min-h-[42px] px-2.5 rounded-xl bg-slate-100 dark:bg-white/8 hover:bg-slate-200/80 dark:hover:bg-white/14 border border-slate-200/70 dark:border-white/10 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <HelpCircle size={14} className="text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
+                <span>Como Usar</span>
+              </button>
               <SosHoldButton
                 compact
                 activeSos={Boolean(activeSosAlertId)}
@@ -1097,7 +1109,7 @@ export default function App() {
                 type="button"
                 onClick={() => setIsDark((d) => !d)}
                 aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
-                className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
+                className="hidden sm:flex w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-200 items-center justify-center cursor-pointer"
               >
                 {isDark ? <Sun size={17} /> : <Moon size={17} />}
               </button>
@@ -1142,6 +1154,15 @@ export default function App() {
                 >
                   {isDark ? <Sun size={15} /> : <Moon size={15} />}
                   <span>{isDark ? 'Claro' : 'Escuro'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHowToUseOpen(true)}
+                  aria-label="Como Usar o Vizinhô"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#1C1D1F] border border-slate-200/80 dark:border-white/10 text-sm font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <HelpCircle size={16} className="text-[#0F766E] dark:text-[#2DD4BF]" />
+                  <span>Como Usar</span>
                 </button>
                 <SosHoldButton
                   activeSos={Boolean(activeSosAlertId)}
@@ -1430,6 +1451,12 @@ export default function App() {
         }
       />
 
+      {/* How to Use Guide Pop-up */}
+      <HowToUseModal
+        open={howToUseOpen}
+        onClose={() => setHowToUseOpen(false)}
+      />
+
       {/* Utility Provider Contact Pop-up (Água / Luz) */}
       <ServiceContactModal
         info={serviceContactInfo}
@@ -1439,7 +1466,11 @@ export default function App() {
       {/* Lost Pet 3-Day Check-in Pop-up (only for the author of the alert) */}
       <PetCheckinModal
         pet={
-          !showSplash && !serviceContactInfo && !createOpen && !sosModalOpen
+          !showSplash &&
+          !serviceContactInfo &&
+          !createOpen &&
+          !sosModalOpen &&
+          !howToUseOpen
             ? petDueForCheckin
             : null
         }
@@ -1455,6 +1486,7 @@ export default function App() {
           !serviceContactInfo &&
           !createOpen &&
           !sosModalOpen &&
+          !howToUseOpen &&
           !petDueForCheckin
             ? workDueForCheckin
             : null

@@ -66,12 +66,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleInstallClick()}
-          className="min-h-[38px] px-3 rounded-xl bg-[#0F766E]/10 hover:bg-[#0F766E]/18 text-[#0F766E] dark:text-[#5EEAD4] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[38px] min-w-[38px] px-2 sm:px-3 rounded-xl bg-[#0F766E]/10 hover:bg-[#0F766E]/18 text-[#0F766E] dark:text-[#5EEAD4] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           aria-label="Baixar app Vizinhô"
+          title="Baixar app"
         >
           <Download size={15} />
           <span className="hidden sm:inline">Baixar app</span>
-          <span className="sm:hidden">Instalar</span>
         </button>
 
         {showGuide && (
