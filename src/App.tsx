@@ -64,6 +64,7 @@ import {
 import {
   getNotificationPermissionState,
   isAdminPhone,
+  isPetListingAuthor,
   isProfileReadyForAlerts,
   MobileNotificationPermission,
   normalizePhoneDigits,
@@ -152,17 +153,13 @@ function findPetDueForCheckin(
   dismissedIds: string[],
   nowMs = Date.now()
 ): PetListing | null {
-  const userDigits = userPhone.replace(/\D/g, '');
   const dismissed = new Set(dismissedIds);
 
   for (const pet of pets) {
     if (pet.status !== 'perdido') continue;
     if (dismissed.has(pet.id)) continue;
 
-    const isAuthor = pet.createdByPhone
-      ? userDigits.length >= 10 && pet.createdByPhone === userDigits
-      : pet.ownerName.includes('(você)');
-    if (!isAuthor) continue;
+    if (!isPetListingAuthor(pet, userPhone)) continue;
 
     const refIso = pet.lastCheckedAt || pet.createdAt;
     if (!refIso) continue;
@@ -691,10 +688,67 @@ export default function App() {
     }
   };
 
+  const canResolveAlert = useCallback(
+    (alert: AlertItem): boolean => {
+      if (alert.category !== 'pets' && !alert.petId) return true;
+      if (alert.petId) {
+        const linkedPet = pets.find((p) => p.id === alert.petId);
+        if (linkedPet) {
+          return isPetListingAuthor(linkedPet, profile.phone);
+        }
+      }
+      return isPetListingAuthor(
+        {
+          createdByPhone: alert.createdByPhone,
+          ownerName: alert.authorName,
+        },
+        profile.phone
+      );
+    },
+    [pets, profile.phone]
+  );
+
   const handleVoteAlert = (
     id: string,
     vote: 'confirm' | 'active' | 'resolved' | 'false'
   ) => {
+    if (vote === 'resolved') {
+      const target = alerts.find((a) => a.id === id);
+      if (!target) return;
+
+      if (!canResolveAlert(target)) {
+        showToast(
+          'Somente quem incluiu o aviso do pet pode marcar como resolvido.'
+        );
+        return;
+      }
+
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      setSelectedAlertId((curr) => (curr === id ? null : curr));
+
+      if (target.id === activeSosAlertId) {
+        setActiveSosAlertId(null);
+        setSosModalOpen(false);
+      }
+
+      if (target.category === 'obras') {
+        notifiedWorkCheckinRef.current.delete(id);
+      }
+
+      if (target.petId) {
+        const petId = target.petId;
+        setPets((prev) => prev.filter((p) => p.id !== petId));
+        setFocusedPetId((curr) => (curr === petId ? null : curr));
+        notifiedCheckinRef.current.delete(petId);
+        showToast('Que ótima notícia! Aviso do pet resolvido e removido.');
+      } else if (target.category === 'obras') {
+        showToast('Obrigado! Obra concluída e removida.');
+      } else {
+        showToast('Obrigado! Alerta resolvido e removido.');
+      }
+      return;
+    }
+
     setAlerts((prev) =>
       prev.map((alert) => {
         if (alert.id !== id) return alert;
@@ -712,15 +766,6 @@ export default function App() {
             : alert.stillActiveVotes + 1;
           updated.status = 'ativo';
           updated.userVote = alreadySame ? undefined : 'active';
-        } else if (vote === 'resolved') {
-          updated.resolvedVotes = alert.resolvedVotes + 1;
-          updated.status = 'resolvido';
-          updated.userVote = 'resolved';
-          if (alert.id === activeSosAlertId) {
-            setActiveSosAlertId(null);
-            setSosModalOpen(false);
-          }
-          showToast('Obrigado! Alerta marcado como resolvido.');
         } else if (vote === 'false') {
           updated.falseAlarmVotes = alert.falseAlarmVotes + 1;
           updated.status = 'falso_alarme';
@@ -779,11 +824,12 @@ export default function App() {
 
   const handleResolveSos = () => {
     if (activeSosAlertId) {
-      handleVoteAlert(activeSosAlertId, 'resolved');
+      setAlerts((prev) => prev.filter((a) => a.id !== activeSosAlertId));
+      setSelectedAlertId((curr) => (curr === activeSosAlertId ? null : curr));
     }
     setActiveSosAlertId(null);
     setSosModalOpen(false);
-    showToast('SOS encerrado. Avisamos seus vizinhos que você está seguro.');
+    showToast('SOS encerrado e removido. Avisamos seus vizinhos que você está seguro.');
   };
 
   const handleSendMessage = (groupId: string, text: string) => {
@@ -821,35 +867,25 @@ export default function App() {
   };
 
   const handleConfirmPetFound = (petId: string) => {
-    const nowIso = new Date().toISOString();
     const targetPet = pets.find((p) => p.id === petId);
-    setPets((prev) =>
-      prev.map((p) =>
-        p.id === petId
-          ? {
-              ...p,
-              status: 'encontrado',
-              lastCheckedAt: nowIso,
-              lastSeenTime: 'Encontrado!',
-            }
-          : p
-      )
+    if (!targetPet) return;
+    if (!isPetListingAuthor(targetPet, profile.phone)) {
+      showToast('Somente quem incluiu este pet pode marcar como resolvido.');
+      return;
+    }
+
+    const removedIds = new Set(
+      alerts.filter((a) => a.petId === petId).map((a) => a.id)
     );
-    setAlerts((prev) =>
-      prev.map((a) =>
-        a.petId === petId
-          ? {
-              ...a,
-              status: 'resolvido',
-              subcategory: 'Animal encontrado',
-              userVote: 'resolved',
-            }
-          : a
-      )
-    );
+    setPets((prev) => prev.filter((p) => p.id !== petId));
+    setAlerts((prev) => prev.filter((a) => a.petId !== petId));
+    if (removedIds.size > 0) {
+      setSelectedAlertId((curr) => (curr && removedIds.has(curr) ? null : curr));
+    }
+    setFocusedPetId((curr) => (curr === petId ? null : curr));
     notifiedCheckinRef.current.delete(petId);
     showToast(
-      `Que ótima notícia! ${targetPet?.name || 'O pet'} foi marcado como encontrado.`
+      `Que ótima notícia! ${targetPet.name} foi resolvido e removido do mural.`
     );
   };
 
@@ -935,22 +971,10 @@ export default function App() {
   };
 
   const handleConfirmWorkFinished = (alertId: string) => {
-    const nowIso = new Date().toISOString();
-    setAlerts((prev) =>
-      prev.map((a) =>
-        a.id === alertId
-          ? {
-              ...a,
-              lastCheckedAt: nowIso,
-              status: 'resolvido',
-              resolvedVotes: a.resolvedVotes + 1,
-              userVote: 'resolved',
-            }
-          : a
-      )
-    );
+    setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    setSelectedAlertId((curr) => (curr === alertId ? null : curr));
     notifiedWorkCheckinRef.current.delete(alertId);
-    showToast('Obrigado! Obra marcada como concluída.');
+    showToast('Obrigado! Obra concluída e removida.');
   };
 
   const handleRemindWorkLater = (alertId: string) => {
@@ -1188,6 +1212,7 @@ export default function App() {
                   selectedAlertId={selectedAlertId}
                   onSelectAlert={setSelectedAlertId}
                   onVoteAlert={handleVoteAlert}
+                  canResolveAlert={canResolveAlert}
                   isDark={isDark}
                   activeSos={Boolean(activeSosAlertId)}
                   fitVersion={fitVersion}
@@ -1286,6 +1311,7 @@ export default function App() {
                         }}
                         onVote={handleVoteAlert}
                         onOpenPet={handleOpenPetFromFeed}
+                        canResolve={canResolveAlert(alert)}
                       />
                     ))}
                   </div>
@@ -1298,10 +1324,12 @@ export default function App() {
         {activeTab === 'pets' && (
           <PetsBoard
             pets={pets}
+            currentUserPhone={profile.phone}
             focusedPetId={focusedPetId}
             onClearFocus={() => setFocusedPetId(null)}
             onAddPet={() => handleOpenCreate('pets')}
             onSendPetSightingMessage={handleSendPetSightingMessage}
+            onResolvePet={handleConfirmPetFound}
           />
         )}
 

@@ -2,16 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BellRing,
-  Code2,
-  Copy,
   Check,
   Lock,
   MapPin,
   Moon,
   Sun,
   Users,
-  ChevronDown,
-  ChevronUp,
   Plus,
   Trash2,
   AlertCircle,
@@ -23,10 +19,6 @@ import {
   RegisteredProfileRecord,
   UserProfile,
 } from '../types/vizinho';
-import {
-  FIRESTORE_SCHEMA_SQL,
-  FOLDER_STRUCTURE_TREE,
-} from '../data/mockData';
 import {
   formatPhoneBR,
   getInitials,
@@ -125,9 +117,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [contactPhone, setContactPhone] = useState('');
   const [contactRelation, setContactRelation] = useState('');
 
-  const [showDocs, setShowDocs] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<'tree' | 'schema' | null>(null);
-
   const nameRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -202,16 +191,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const handleRemoveContact = (idx: number) => {
     const next = profile.emergencyContacts.filter((_, i) => i !== idx);
     onSaveProfile({ emergencyContacts: next });
-  };
-
-  const handleCopy = async (content: string, key: 'tree' | 'schema') => {
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
   };
 
   return (
@@ -653,74 +632,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <span>Adicionar</span>
           </button>
         </form>
-      </div>
-
-      {/* Expandable Architecture & Schema Reference */}
-      <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowDocs((s) => !s)}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-white/5 transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5">
-            <Code2 size={18} className="text-[#0F766E]" />
-            <div>
-              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Arquitetura recomendada & Esquema Firestore
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Estrutura de pastas React Native (Expo) e coleções Usuários, Alertas e Pets
-              </p>
-            </div>
-          </div>
-          {showDocs ? (
-            <ChevronUp size={18} className="text-slate-400" />
-          ) : (
-            <ChevronDown size={18} className="text-slate-400" />
-          )}
-        </button>
-
-        {showDocs && (
-          <div className="px-5 pb-5 space-y-4 border-t border-slate-100 dark:border-white/8 pt-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  1. Estrutura de pastas (React Native + Expo)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(FOLDER_STRUCTURE_TREE, 'tree')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
-                >
-                  {copiedKey === 'tree' ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copiedKey === 'tree' ? 'Copiado' : 'Copiar'}</span>
-                </button>
-              </div>
-              <pre className="p-4 rounded-xl bg-slate-950 text-slate-200 text-xs overflow-x-auto leading-relaxed font-mono">
-                {FOLDER_STRUCTURE_TREE}
-              </pre>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  2. Esquema do banco de dados (Firebase Firestore)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(FIRESTORE_SCHEMA_SQL, 'schema')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer"
-                >
-                  {copiedKey === 'schema' ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copiedKey === 'schema' ? 'Copiado' : 'Copiar'}</span>
-                </button>
-              </div>
-              <pre className="p-4 rounded-xl bg-slate-950 text-slate-200 text-xs overflow-x-auto leading-relaxed font-mono">
-                {FIRESTORE_SCHEMA_SQL}
-              </pre>
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

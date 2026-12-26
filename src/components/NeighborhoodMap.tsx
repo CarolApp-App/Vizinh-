@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   MapPin,
   Loader2,
+  Lock,
 } from 'lucide-react';
 import {
   AlertCategory,
@@ -43,6 +44,7 @@ interface NeighborhoodMapProps {
   selectedAlertId: string | null;
   onSelectAlert: (id: string | null) => void;
   onVoteAlert: (id: string, vote: 'confirm' | 'active' | 'resolved' | 'false') => void;
+  canResolveAlert?: (alert: AlertItem) => boolean;
   isDark: boolean;
   activeSos: boolean;
   fitVersion: number;
@@ -137,6 +139,7 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
   selectedAlertId,
   onSelectAlert,
   onVoteAlert,
+  canResolveAlert,
   isDark,
   activeSos,
   fitVersion,
@@ -539,13 +542,22 @@ export const NeighborhoodMap: React.FC<NeighborhoodMapProps> = ({
               >
                 Confirmar ({selectedAlert.confirmations})
               </button>
-              <button
-                type="button"
-                onClick={() => onVoteAlert(selectedAlert.id, 'resolved')}
-                className="min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200 hover:bg-[#10B981]/15 hover:text-[#10B981] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <CheckCircle2 size={14} /> Resolvido
-              </button>
+              {!canResolveAlert || canResolveAlert(selectedAlert) ? (
+                <button
+                  type="button"
+                  onClick={() => onVoteAlert(selectedAlert.id, 'resolved')}
+                  className="min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200 hover:bg-[#10B981]/15 hover:text-[#10B981] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 size={14} /> Resolvido
+                </button>
+              ) : (
+                <span
+                  title="Somente quem publicou o aviso do pet pode marcar como resolvido"
+                  className="min-h-[38px] px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 bg-slate-100/70 dark:bg-white/5 text-slate-400 dark:text-slate-500 cursor-not-allowed select-none whitespace-nowrap"
+                >
+                  <Lock size={13} /> Só o autor
+                </span>
+              )}
             </div>
           </div>
         </div>

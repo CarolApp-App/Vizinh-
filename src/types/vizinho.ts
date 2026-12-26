@@ -339,6 +339,7 @@ export interface AlertItem {
   falseAlarmVotes: number;
   userVote?: 'confirm' | 'active' | 'resolved' | 'false';
   petId?: string;
+  createdByPhone?: string;
   serviceType?: ServiceType;
   providerName?: string;
   lastCheckedAt?: string;

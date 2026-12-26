@@ -7,6 +7,7 @@ import {
   MapPin,
   AlertTriangle,
   PawPrint,
+  Lock,
 } from 'lucide-react';
 import {
   AlertItem,
@@ -26,6 +27,7 @@ interface AlertCardProps {
   onSelectOnMap: (id: string) => void;
   onVote: (id: string, vote: 'confirm' | 'active' | 'resolved' | 'false') => void;
   onOpenPet?: (petId: string) => void;
+  canResolve?: boolean;
 }
 
 export const AlertCard: React.FC<AlertCardProps> = ({
@@ -34,6 +36,7 @@ export const AlertCard: React.FC<AlertCardProps> = ({
   onSelectOnMap,
   onVote,
   onOpenPet,
+  canResolve = true,
 }) => {
   const [imgError, setImgError] = useState(false);
   const [showMoreActions, setShowMoreActions] = useState(false);
@@ -203,18 +206,24 @@ export const AlertCard: React.FC<AlertCardProps> = ({
           <span className="tabular-nums opacity-85">{alert.stillActiveVotes}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onVote(alert.id, 'resolved')}
-          className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-            alert.userVote === 'resolved' || alert.status === 'resolvido'
-              ? 'bg-[#10B981] text-white'
-              : 'bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-200 hover:bg-[#10B981]/14 hover:text-[#059669] dark:hover:text-[#34D399]'
-          }`}
-        >
-          <CheckCircle2 size={13} />
-          <span>Resolvido</span>
-        </button>
+        {canResolve ? (
+          <button
+            type="button"
+            onClick={() => onVote(alert.id, 'resolved')}
+            className="min-h-[36px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-200 hover:bg-[#10B981]/14 hover:text-[#059669] dark:hover:text-[#34D399]"
+          >
+            <CheckCircle2 size={13} />
+            <span>Resolvido</span>
+          </button>
+        ) : (
+          <span
+            title="Somente quem publicou o aviso do pet pode marcar como resolvido"
+            className="min-h-[36px] px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap bg-slate-100/70 dark:bg-white/5 text-slate-400 dark:text-slate-500 cursor-not-allowed select-none"
+          >
+            <Lock size={12} />
+            <span>Só o autor resolve</span>
+          </span>
+        )}
 
         <button
           type="button"

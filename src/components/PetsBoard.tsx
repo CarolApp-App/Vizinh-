@@ -10,13 +10,16 @@ import {
 } from 'lucide-react';
 import { PetListing, PetSpecies, PetStatus } from '../types/vizinho';
 import { formatDistance } from '../utils/formatters';
+import { isPetListingAuthor } from '../utils/notifications';
 
 interface PetsBoardProps {
   pets: PetListing[];
+  currentUserPhone: string;
   focusedPetId?: string | null;
   onClearFocus?: () => void;
   onAddPet: () => void;
   onSendPetSightingMessage: (pet: PetListing, message: string) => void;
+  onResolvePet: (petId: string) => void;
 }
 
 const STATUS_LABEL: Record<PetStatus, { text: string; color: string }> = {
@@ -27,10 +30,12 @@ const STATUS_LABEL: Record<PetStatus, { text: string; color: string }> = {
 
 export const PetsBoard: React.FC<PetsBoardProps> = ({
   pets,
+  currentUserPhone,
   focusedPetId,
   onClearFocus,
   onAddPet,
   onSendPetSightingMessage,
+  onResolvePet,
 }) => {
   const [speciesFilter, setSpeciesFilter] = useState<'todos' | PetSpecies>('todos');
   const [statusFilter, setStatusFilter] = useState<'todos' | PetStatus>('todos');
@@ -160,6 +165,7 @@ export const PetsBoard: React.FC<PetsBoardProps> = ({
           {filtered.map((pet) => {
             const st = STATUS_LABEL[pet.status];
             const isHighlighted = focusedPetId === pet.id;
+            const isAuthor = isPetListingAuthor(pet, currentUserPhone);
             return (
               <article
                 key={pet.id}
@@ -236,6 +242,17 @@ export const PetsBoard: React.FC<PetsBoardProps> = ({
                       <span>WhatsApp</span>
                     </a>
                   </div>
+
+                  {isAuthor && (
+                    <button
+                      type="button"
+                      onClick={() => onResolvePet(pet.id)}
+                      className="mt-2 w-full min-h-[40px] px-3 rounded-xl bg-[#10B981]/12 dark:bg-[#10B981]/18 hover:bg-[#10B981] text-[#059669] dark:text-[#34D399] hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 size={14} />
+                      <span>Marcar como resolvido (remover)</span>
+                    </button>
+                  )}
                 </div>
               </article>
             );

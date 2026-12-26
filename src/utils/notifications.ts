@@ -157,3 +157,19 @@ export function isValidOptionalEmail(raw: string): boolean {
   if (!clean) return true;
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
 }
+
+/** Returns true only when the current user phone matches the author who posted the pet. */
+export function isPetListingAuthor(
+  item: { createdByPhone?: string; ownerName?: string },
+  userPhone: string
+): boolean {
+  const userDigits = normalizePhoneDigits(userPhone);
+  const creatorDigits = item.createdByPhone
+    ? normalizePhoneDigits(item.createdByPhone)
+    : '';
+  if (creatorDigits) {
+    return userDigits.length >= 10 && creatorDigits === userDigits;
+  }
+  return Boolean(item.ownerName?.includes('(você)'));
+}
+

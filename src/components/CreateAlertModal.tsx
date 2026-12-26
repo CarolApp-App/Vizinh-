@@ -252,6 +252,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         resolvedVotes: 0,
         falseAlarmVotes: 0,
         petId,
+        createdByPhone: authorPhone.replace(/\D/g, ''),
       };
 
       onPublishAlert(petAlert, newPet);
