@@ -413,10 +413,23 @@ export interface NotificationPrefs {
 export interface UserProfile {
   name: string;
   phone: string;
+  email?: string;
   initials: string;
   neighborhood: string;
   baseStreet: string;
   radiusMeters: MonitoringRadius;
   emergencyContacts: { name: string; phone: string; relation: string }[];
   notifications: NotificationPrefs;
+}
+
+export interface RegisteredProfileRecord {
+  phoneDigits: string;
+  name: string;
+  phone: string;
+  email?: string;
+  neighborhood: string;
+  baseStreet: string;
+  radiusMeters: MonitoringRadius;
+  registeredAt: string;
+  updatedAt: string;
 }

@@ -134,3 +134,26 @@ export function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
+
+export const ADMIN_PHONE_DIGITS = '41987793974';
+
+/** Strips non-digits and optional leading Brazilian country code (55). */
+export function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('55') && digits.length > 11) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+/** Strict check: only phone 41987793974 has ADM access to the profiles report. */
+export function isAdminPhone(phone: string): boolean {
+  return normalizePhoneDigits(phone) === ADMIN_PHONE_DIGITS;
+}
+
+/** Validates email only when provided (empty string is allowed since email is optional). */
+export function isValidOptionalEmail(raw: string): boolean {
+  const clean = raw.trim();
+  if (!clean) return true;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+}

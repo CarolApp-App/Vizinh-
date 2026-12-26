@@ -50,6 +50,7 @@ export const STREET_COORDS: Record<string, { x: number; y: number; dist: number 
 export const INITIAL_USER: UserProfile = {
   name: '',
   phone: '',
+  email: '',
   initials: '?',
   neighborhood: '',
   baseStreet: '',

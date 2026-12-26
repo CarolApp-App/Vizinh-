@@ -25,6 +25,7 @@ import {
   NotificationPrefs,
   PET_CHECKIN_MS,
   PetListing,
+  RegisteredProfileRecord,
   SERVICE_TYPE_META,
   UserProfile,
   WORKS_CHECKIN_MS,
@@ -60,8 +61,10 @@ import {
 } from './utils/geo';
 import {
   getNotificationPermissionState,
+  isAdminPhone,
   isProfileReadyForAlerts,
   MobileNotificationPermission,
+  normalizePhoneDigits,
   registerNotificationServiceWorker,
   requestMobileNotificationPermission,
   triggerDeviceNotification,
@@ -73,8 +76,51 @@ const STORAGE_KEYS = {
   messages: 'vizinho_messages_v1',
   groups: 'vizinho_groups_v1',
   profile: 'vizinho_profile_v2',
+  registeredProfiles: 'vizinho_registered_profiles_v1',
   theme: 'vizinho_theme_v1',
 };
+
+function upsertRegisteredProfile(
+  list: RegisteredProfileRecord[],
+  prof: UserProfile
+): RegisteredProfileRecord[] {
+  if (!isProfileReadyForAlerts(prof.name, prof.phone)) {
+    return list;
+  }
+  const phoneDigits = normalizePhoneDigits(prof.phone);
+  const nowIso = new Date().toISOString();
+  const idx = list.findIndex((item) => item.phoneDigits === phoneDigits);
+
+  if (idx >= 0) {
+    const updated = [...list];
+    updated[idx] = {
+      ...updated[idx],
+      name: prof.name.trim(),
+      phone: prof.phone,
+      email: prof.email?.trim() || '',
+      neighborhood: prof.neighborhood.trim(),
+      baseStreet: prof.baseStreet.trim(),
+      radiusMeters: prof.radiusMeters,
+      updatedAt: nowIso,
+    };
+    return updated;
+  }
+
+  return [
+    {
+      phoneDigits,
+      name: prof.name.trim(),
+      phone: prof.phone,
+      email: prof.email?.trim() || '',
+      neighborhood: prof.neighborhood.trim(),
+      baseStreet: prof.baseStreet.trim(),
+      radiusMeters: prof.radiusMeters,
+      registeredAt: nowIso,
+      updatedAt: nowIso,
+    },
+    ...list,
+  ];
+}
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -180,6 +226,16 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile>(() =>
     loadJson<UserProfile>(STORAGE_KEYS.profile, INITIAL_USER)
   );
+  const [registeredProfiles, setRegisteredProfiles] = useState<
+    RegisteredProfileRecord[]
+  >(() => {
+    const savedList = loadJson<RegisteredProfileRecord[]>(
+      STORAGE_KEYS.registeredProfiles,
+      []
+    );
+    const savedProfile = loadJson<UserProfile>(STORAGE_KEYS.profile, INITIAL_USER);
+    return upsertRegisteredProfile(savedList, savedProfile);
+  });
 
   // Feed & Map interactive state
   const [categoryFilter, setCategoryFilter] = useState<'todos' | AlertCategory>('todos');
@@ -511,6 +567,17 @@ export default function App() {
       // ignore
     }
   }, [profile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.registeredProfiles,
+        JSON.stringify(registeredProfiles)
+      );
+    } catch {
+      // ignore
+    }
+  }, [registeredProfiles]);
 
   const alertsInsideRadius = useMemo(
     () => alerts.filter((a) => a.distanceMeters <= profile.radiusMeters),
@@ -890,7 +957,9 @@ export default function App() {
   };
 
   const handleChangeRadius = (radiusMeters: MonitoringRadius) => {
-    setProfile((prev) => ({ ...prev, radiusMeters }));
+    const next = { ...profile, radiusMeters };
+    setProfile(next);
+    setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
     showToast(
       `Raio atualizado para ${radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`}.`
     );
@@ -907,10 +976,9 @@ export default function App() {
   };
 
   const handleSaveProfile = (updates: Partial<UserProfile>) => {
-    setProfile((prev) => ({
-      ...prev,
-      ...updates,
-    }));
+    const next = { ...profile, ...updates };
+    setProfile(next);
+    setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
     setHighlightProfileForm(false);
     showToast('Perfil salvo com sucesso.');
   };
@@ -1230,6 +1298,9 @@ export default function App() {
         {activeTab === 'perfil' && (
           <ProfileView
             profile={profile}
+            registeredProfiles={
+              isAdminPhone(profile.phone) ? registeredProfiles : []
+            }
             isDark={isDark}
             highlightProfileForm={highlightProfileForm}
             onClearHighlight={() => setHighlightProfileForm(false)}

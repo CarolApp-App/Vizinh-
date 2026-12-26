@@ -20,6 +20,7 @@ import {
 import {
   MonitoringRadius,
   NotificationPrefs,
+  RegisteredProfileRecord,
   UserProfile,
 } from '../types/vizinho';
 import {
@@ -29,13 +30,17 @@ import {
 import {
   formatPhoneBR,
   getInitials,
+  isAdminPhone,
   isProfileReadyForAlerts,
+  isValidOptionalEmail,
   MobileNotificationPermission,
 } from '../utils/notifications';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AdminProfilesReport } from './AdminProfilesReport';
 
 interface ProfileViewProps {
   profile: UserProfile;
+  registeredProfiles?: RegisteredProfileRecord[];
   isDark: boolean;
   highlightProfileForm?: boolean;
   onClearHighlight?: () => void;
@@ -95,6 +100,7 @@ const NOTIF_OPTIONS: {
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
+  registeredProfiles = [],
   isDark,
   highlightProfileForm = false,
   onClearHighlight,
@@ -109,6 +115,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const [nameInput, setNameInput] = useState(profile.name);
   const [phoneInput, setPhoneInput] = useState(profile.phone);
+  const [emailInput, setEmailInput] = useState(profile.email || '');
   const [neighborhoodInput, setNeighborhoodInput] = useState(profile.neighborhood);
   const [streetInput, setStreetInput] = useState(profile.baseStreet);
   const [formError, setFormError] = useState<string | null>(null);
@@ -126,9 +133,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   useEffect(() => {
     setNameInput(profile.name);
     setPhoneInput(profile.phone);
+    setEmailInput(profile.email || '');
     setNeighborhoodInput(profile.neighborhood);
     setStreetInput(profile.baseStreet);
-  }, [profile.name, profile.phone, profile.neighborhood, profile.baseStreet]);
+  }, [profile.name, profile.phone, profile.email, profile.neighborhood, profile.baseStreet]);
 
   useEffect(() => {
     if (highlightProfileForm) {
@@ -137,11 +145,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [highlightProfileForm]);
 
   const profileComplete = isProfileReadyForAlerts(profile.name, profile.phone);
+  const isAdm = isAdminPhone(profile.phone);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameInput.trim();
     const digits = phoneInput.replace(/\D/g, '');
+    const cleanEmail = emailInput.trim();
 
     if (cleanName.length < 2) {
       setFormError('Informe seu primeiro nome (mínimo 2 letras).');
@@ -152,11 +162,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setFormError('Informe um telefone válido com DDD (ex: (11) 99999-9999).');
       return;
     }
+    if (!isValidOptionalEmail(cleanEmail)) {
+      setFormError('Informe um e-mail válido ou deixe o campo em branco.');
+      return;
+    }
 
     setFormError(null);
     onSaveProfile({
       name: cleanName,
       phone: formatPhoneBR(digits),
+      email: cleanEmail,
       initials: getInitials(cleanName),
       neighborhood: neighborhoodInput.trim(),
       baseStreet: streetInput.trim(),
@@ -208,12 +223,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {profile.initials || '?'}
           </div>
           <div>
-            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              {profileComplete ? profile.name : 'Complete seu perfil'}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                {profileComplete ? profile.name : 'Complete seu perfil'}
+              </h1>
+              {isAdm && (
+                <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[10px] font-bold tracking-wide">
+                  ADM
+                </span>
+              )}
+            </div>
             <p className="text-sm text-slate-500 dark:text-slate-400">
               {profileComplete
-                ? `${profile.phone}${profile.neighborhood ? ` · ${profile.neighborhood}` : ''}`
+                ? `${profile.phone}${profile.email ? ` · ${profile.email}` : ''}${profile.neighborhood ? ` · ${profile.neighborhood}` : ''}`
                 : 'Informe seu primeiro nome e telefone para publicar avisos'}
             </p>
           </div>
@@ -306,6 +328,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             />
           </div>
 
+          <div className="sm:col-span-2">
+            <label
+              htmlFor="profile-email"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              E-mail (opcional)
+            </label>
+            <input
+              id="profile-email"
+              type="email"
+              inputMode="email"
+              value={emailInput}
+              onChange={(e) => {
+                setEmailInput(e.target.value);
+                setFormError(null);
+              }}
+              placeholder="Ex: voce@email.com"
+              autoComplete="email"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+            />
+          </div>
+
           <div>
             <label
               htmlFor="profile-neighborhood"
@@ -358,6 +402,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Exclusive ADM Report (ONLY visible when saved profile phone is 41987793974) */}
+      {isAdm && (
+        <AdminProfilesReport
+          adminPhone={profile.phone}
+          profiles={registeredProfiles}
+        />
+      )}
 
       {/* Monitoring Radius & Privacy */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
