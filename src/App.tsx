@@ -135,8 +135,23 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-function filterActiveAlerts(list: AlertItem[], nowMs = Date.now()): AlertItem[] {
+function isAlertByUser(alert: AlertItem, userPhone: string): boolean {
+  return isPetListingAuthor(
+    { createdByPhone: alert.createdByPhone, ownerName: alert.authorName },
+    userPhone
+  );
+}
+
+function filterActiveAlerts(
+  list: AlertItem[],
+  userPhone = '',
+  nowMs = Date.now()
+): AlertItem[] {
   return list.filter((alert) => {
+    // Alerts always remain visible to the user who created them until closed/deleted
+    if (isAlertByUser(alert, userPhone)) {
+      return true;
+    }
     // Lost/found pets follow the 3-day renewal check-in; Obras persist with a 10-day check-in
     if (alert.category === 'pets' || alert.petId || alert.category === 'obras') {
       return true;
@@ -210,9 +225,13 @@ export default function App() {
     }
   });
 
-  const [alerts, setAlerts] = useState<AlertItem[]>(() =>
-    filterActiveAlerts(loadJson<AlertItem[]>(STORAGE_KEYS.alerts, INITIAL_ALERTS))
-  );
+  const [alerts, setAlerts] = useState<AlertItem[]>(() => {
+    const savedProfile = loadJson<UserProfile>(STORAGE_KEYS.profile, INITIAL_USER);
+    return filterActiveAlerts(
+      loadJson<AlertItem[]>(STORAGE_KEYS.alerts, INITIAL_ALERTS),
+      savedProfile.phone
+    );
+  });
   const [pets, setPets] = useState<PetListing[]>(() =>
     loadJson<PetListing[]>(STORAGE_KEYS.pets, INITIAL_PETS)
   );
@@ -320,12 +339,12 @@ export default function App() {
     };
   }, []);
 
-  // Auto-expire non-pet alerts after 12 hours and periodically re-check 3-day pet renewals
+  // Auto-expire non-pet alerts from other neighbors after 12h (keep author's own until closed)
   useEffect(() => {
     const runSweep = () => {
       const nowMs = Date.now();
       setAlerts((prev) => {
-        const next = filterActiveAlerts(prev, nowMs);
+        const next = filterActiveAlerts(prev, profile.phone, nowMs);
         if (next.length === prev.length) return prev;
         const keptIds = new Set(next.map((a) => a.id));
         setSelectedAlertId((curr) => (curr && !keptIds.has(curr) ? null : curr));
@@ -343,7 +362,7 @@ export default function App() {
 
     const interval = window.setInterval(runSweep, 60_000);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [profile.phone]);
 
   const petDueForCheckin = useMemo(
     () =>
@@ -580,17 +599,28 @@ export default function App() {
   }, [registeredProfiles]);
 
   const alertsInsideRadius = useMemo(
-    () => alerts.filter((a) => a.distanceMeters <= profile.radiusMeters),
-    [alerts, profile.radiusMeters]
+    () =>
+      alerts.filter(
+        (a) =>
+          isAlertByUser(a, profile.phone) ||
+          a.distanceMeters <= profile.radiusMeters
+      ),
+    [alerts, profile.phone, profile.radiusMeters]
   );
 
   const filteredAlerts = useMemo(() => {
     return alerts.filter((alert) => {
       if (categoryFilter !== 'todos' && alert.category !== categoryFilter) return false;
-      if (onlyInsideRadius && alert.distanceMeters > profile.radiusMeters) return false;
+      if (
+        onlyInsideRadius &&
+        !isAlertByUser(alert, profile.phone) &&
+        alert.distanceMeters > profile.radiusMeters
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [alerts, categoryFilter, onlyInsideRadius, profile.radiusMeters]);
+  }, [alerts, categoryFilter, onlyInsideRadius, profile.phone, profile.radiusMeters]);
 
   const activeAlertsCount = useMemo(
     () =>
@@ -807,6 +837,7 @@ export default function App() {
       isSos: true,
       authorName: `${firstName} (você)`,
       authorInitials: profile.initials || '?',
+      createdByPhone: normalizePhoneDigits(profile.phone),
       location: { x: 50, y: 48, lat: sosPos.lat, lng: sosPos.lng },
       confirmations: 1,
       stillActiveVotes: 1,
