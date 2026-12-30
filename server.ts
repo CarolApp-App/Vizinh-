@@ -48,21 +48,29 @@ function resolvePublicSupabaseConfig(): {
   supabaseUrl: string | null;
   supabaseAnonKey: string | null;
 } {
-  const rawUrl = (
-    process.env.VITE_SUPABASE_URL ||
-    process.env.SUPABASE_URL ||
-    ''
-  ).trim();
+  const urlCandidates = [
+    process.env.VITE_PUBLIC_SUPABASE_URL,
+    process.env.VITE_SUPABASE_URL,
+    process.env.SUPABASE_URL,
+  ];
+  const rawUrl =
+    urlCandidates
+      .map((v) => (v || '').trim())
+      .find((v) => isValidSupabaseUrl(v)) || '';
 
-  const rawKey = (
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    ''
-  ).trim();
+  const keyCandidates = [
+    process.env.VITE_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_ANON_KEY,
+  ];
+  const rawKey =
+    keyCandidates
+      .map((v) => (v || '').trim())
+      .find((v) => Boolean(v) && !isUnsafePrivateKey(v)) || '';
 
-  if (!rawUrl || !rawKey || !isValidSupabaseUrl(rawUrl) || isUnsafePrivateKey(rawKey)) {
+  if (!rawUrl || !rawKey) {
     return {
       configured: false,
       supabaseUrl: null,
@@ -105,6 +113,7 @@ async function startServer(): Promise<void> {
     const vite = await createServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: process.env.DISABLE_HMR !== 'true',
         watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },

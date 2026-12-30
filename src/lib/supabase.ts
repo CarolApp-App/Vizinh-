@@ -47,14 +47,29 @@ function buildClient(url: string, anonKey: string): SupabaseClient {
   });
 }
 
-const buildUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const envUrlCandidates = [
+  import.meta.env.VITE_PUBLIC_SUPABASE_URL as string | undefined,
+  import.meta.env.VITE_SUPABASE_URL as string | undefined,
+];
+const envKeyCandidates = [
+  import.meta.env.VITE_PUBLIC_SUPABASE_PUBLISHABLE_KEY as string | undefined,
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined,
+  import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined,
+];
+
+const buildUrl =
+  envUrlCandidates.map((v) => (v || '').trim()).find((v) => isValidSupabaseUrl(v)) || '';
+const rawBuildKeyAny =
+  envKeyCandidates.map((v) => (v || '').trim()).find((v) => Boolean(v)) || '';
 const buildAnonKey =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+  envKeyCandidates
+    .map((v) => (v || '').trim())
+    .find((v) => Boolean(v) && !isUnsafePrivateKey(v)) || '';
 
 export let isSupabaseUrlValid = isValidSupabaseUrl(buildUrl);
-export let hasUnsafeKeyConfigured = Boolean(buildAnonKey) && isUnsafePrivateKey(buildAnonKey);
+export let hasUnsafeKeyConfigured = Boolean(rawBuildKeyAny) && !buildAnonKey;
 export let isSupabaseConfigured =
-  Boolean(buildUrl) && Boolean(buildAnonKey) && isSupabaseUrlValid && !hasUnsafeKeyConfigured;
+  Boolean(buildUrl) && Boolean(buildAnonKey) && isSupabaseUrlValid;
 
 export let supabase: SupabaseClient | null = isSupabaseConfigured
   ? buildClient(buildUrl, buildAnonKey)
