@@ -132,18 +132,32 @@ export interface RegistrationPayload {
   firstName: string;
   email: string;
   phone: string;
+  password: string;
+}
+
+export interface DirectAuthResult {
+  session: Session | null;
+  user: User | null;
+  needsEmailConfirmation: boolean;
+  error: string | null;
 }
 
 /**
- * Registers or signs in a user via Supabase Email OTP / Magic Link,
- * attaching first_name + formatted phone in user metadata so the DB trigger
- * populates public.profiles automatically once verified.
+ * Registers a user directly via Supabase Email + Password (no OTP code step).
+ * Attaches first_name + formatted phone in user_metadata so the DB trigger
+ * populates public.profiles automatically.
+ *
+ * For immediate login right after sign-up, "Confirm email" must be turned OFF
+ * in Supabase Dashboard → Authentication → Providers → Email.
  */
-export async function requestEmailRegistrationOtp(
+export async function registerWithEmailPassword(
   payload: RegistrationPayload
-): Promise<{ error: string | null }> {
+): Promise<DirectAuthResult> {
   if (!supabase) {
     return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
       error:
         'As chaves públicas do Supabase não estão disponíveis neste ambiente.',
     };
@@ -152,25 +166,45 @@ export async function requestEmailRegistrationOtp(
   const firstName = payload.firstName.trim();
   const email = payload.email.trim().toLowerCase();
   const digits = normalizePhoneDigits(payload.phone);
+  const password = payload.password;
 
   if (firstName.length < 2) {
-    return { error: 'Informe seu primeiro nome (mínimo 2 letras).' };
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: 'Informe seu primeiro nome (mínimo 2 letras).',
+    };
   }
   if (!isValidEmail(email)) {
-    return { error: 'Informe um e-mail válido.' };
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: 'Informe um e-mail válido.',
+    };
   }
   if (digits.length < 10) {
-    return { error: 'Informe um telefone válido com DDD.' };
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: 'Informe um telefone válido com DDD.',
+    };
+  }
+  if (password.length < 6) {
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: 'Crie uma senha com pelo menos 6 caracteres.',
+    };
   }
 
-  const redirectTo =
-    typeof window !== 'undefined' ? window.location.origin : undefined;
-
-  const { error } = await supabase.auth.signInWithOtp({
+  const { data, error } = await supabase.auth.signUp({
     email,
+    password,
     options: {
-      shouldCreateUser: true,
-      emailRedirectTo: redirectTo,
       data: {
         first_name: firstName,
         name: firstName,
@@ -180,19 +214,53 @@ export async function requestEmailRegistrationOtp(
   });
 
   if (error) {
-    return { error: translateSupabaseAuthError(error.message) };
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: translateSupabaseAuthError(error.message),
+    };
   }
-  return { error: null };
+
+  // Supabase returns empty identities when attempting to re-register an existing email
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
+      error: 'Este e-mail já está cadastrado. Use a aba "Já sou cadastrado" para entrar.',
+    };
+  }
+
+  if (!data.session) {
+    return {
+      session: null,
+      user: data.user,
+      needsEmailConfirmation: true,
+      error: null,
+    };
+  }
+
+  return {
+    session: data.session,
+    user: data.user,
+    needsEmailConfirmation: false,
+    error: null,
+  };
 }
 
 /**
- * Requests a login link / 6-digit OTP code for an already-registered email.
+ * Signs in a returning user directly with email + password (no OTP code step).
  */
-export async function requestEmailSignInOtp(
-  email: string
-): Promise<{ error: string | null }> {
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<DirectAuthResult> {
   if (!supabase) {
     return {
+      session: null,
+      user: null,
+      needsEmailConfirmation: false,
       error:
         'As chaves públicas do Supabase não estão disponíveis neste ambiente.',
     };
@@ -200,66 +268,42 @@ export async function requestEmailSignInOtp(
 
   const cleanEmail = email.trim().toLowerCase();
   if (!isValidEmail(cleanEmail)) {
-    return { error: 'Informe o e-mail cadastrado.' };
-  }
-
-  const redirectTo =
-    typeof window !== 'undefined' ? window.location.origin : undefined;
-
-  const { error } = await supabase.auth.signInWithOtp({
-    email: cleanEmail,
-    options: {
-      shouldCreateUser: false,
-      emailRedirectTo: redirectTo,
-    },
-  });
-
-  if (error) {
-    return { error: translateSupabaseAuthError(error.message) };
-  }
-  return { error: null };
-}
-
-/**
- * Verifies the 6-digit code sent by Supabase Auth to the user's email.
- */
-export async function verifyEmailOtpCode(
-  email: string,
-  code: string
-): Promise<{ session: Session | null; user: User | null; error: string | null }> {
-  if (!supabase) {
     return {
       session: null,
       user: null,
-      error: 'As chaves públicas do Supabase não estão disponíveis neste ambiente.',
+      needsEmailConfirmation: false,
+      error: 'Informe o e-mail cadastrado.',
     };
   }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const token = code.replace(/\D/g, '');
-  if (!isValidEmail(cleanEmail) || token.length < 6) {
+  if (!password) {
     return {
       session: null,
       user: null,
-      error: 'Digite o código de 6 dígitos enviado para o seu e-mail.',
+      needsEmailConfirmation: false,
+      error: 'Digite sua senha.',
     };
   }
 
-  const { data, error } = await supabase.auth.verifyOtp({
+  const { data, error } = await supabase.auth.signInWithPassword({
     email: cleanEmail,
-    token,
-    type: 'email',
+    password,
   });
 
   if (error) {
     return {
       session: null,
       user: null,
+      needsEmailConfirmation: false,
       error: translateSupabaseAuthError(error.message),
     };
   }
 
-  return { session: data.session, user: data.user, error: null };
+  return {
+    session: data.session,
+    user: data.user,
+    needsEmailConfirmation: false,
+    error: null,
+  };
 }
 
 export async function signOutSupabase(): Promise<void> {
@@ -269,21 +313,30 @@ export async function signOutSupabase(): Promise<void> {
 
 function translateSupabaseAuthError(message: string): string {
   const lower = message.toLowerCase();
-  if (lower.includes('signups not allowed') || lower.includes('user not found')) {
-    return 'E-mail ainda não cadastrado. Use a aba "Criar cadastro" para entrar.';
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return 'Este e-mail já está cadastrado. Use a aba "Já sou cadastrado" para entrar.';
+  }
+  if (lower.includes('invalid login credentials')) {
+    return 'E-mail ou senha incorretos.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'O Supabase ainda está exigindo confirmação de e-mail para esta conta. Desative "Confirm email" em Authentication → Providers → Email no painel do Supabase.';
+  }
+  if (lower.includes('signups not allowed')) {
+    return 'Novos cadastros estão desativados no painel do Supabase (Authentication → Providers → Email).';
   }
   if (lower.includes('email') && lower.includes('disabled')) {
     return 'Ative o provedor Email em Authentication → Providers no Supabase.';
   }
-  if (lower.includes('expired') || lower.includes('invalid') || lower.includes('token')) {
-    return 'Código inválido ou expirado. Solicite um novo código ou clique no link enviado no e-mail.';
+  if (lower.includes('password') && (lower.includes('short') || lower.includes('least'))) {
+    return 'A senha precisa ter pelo menos 6 caracteres.';
   }
   if (
     lower.includes('rate limit') ||
     lower.includes('too many') ||
     lower.includes('security purposes')
   ) {
-    return 'Aguarde alguns segundos antes de solicitar um novo e-mail de acesso.';
+    return 'Muitas tentativas seguidas. Aguarde alguns segundos e tente novamente.';
   }
-  return message || 'Não foi possível concluir a autenticação agora.';
+  return message || 'Não foi possível concluir o acesso agora.';
 }

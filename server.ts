@@ -111,10 +111,31 @@ async function startServer(): Promise<void> {
   if (!isProd) {
     const { createServer } = await import('vite');
     const vite = await createServer({
+      plugins: [
+        {
+          name: 'disable-hmr-client-connect',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.includes('/vite/dist/client/client.mjs')) {
+              return {
+                code: code.replace(
+                  'transport.connect(createHMRHandler(handleMessage));',
+                  '/* HMR WebSocket disabled behind preview proxy */'
+                ),
+                map: null,
+              };
+            }
+            return null;
+          },
+        },
+      ],
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        // Disable HMR & WS in middleware mode so Vite neither binds port 24678
+        // nor emits a failing WebSocket connection in the preview browser.
+        hmr: false,
+        ws: false,
         watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },
       appType: 'spa',

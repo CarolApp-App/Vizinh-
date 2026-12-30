@@ -6,10 +6,12 @@ Estes arquivos configuram o banco PostgreSQL + PostGIS, autenticação por **Pri
 
 - Ao entrar no app sem cadastro/sessão, o usuário é direcionado automaticamente para a tela de **Cadastro** informando:
   1. **Primeiro nome**
-  2. **E-mail** (usado pelo Supabase Auth via link mágico / código de 6 dígitos — sem precisar contratar provedor de SMS)
+  2. **E-mail**
   3. **Telefone / WhatsApp**
-- Ao confirmar o e-mail, o trigger `handle_new_auth_user()` e a RPC `register_or_update_profile()` criam/atualizam o registro em `public.profiles` com `first_name`, `email`, `phone` e `phone_digits`.
-- Usuários já cadastrados podem escolher **Já sou cadastrado** e entrar informando apenas o e-mail cadastrado.
+  4. **Senha** (mínimo 6 caracteres, para acesso direto sem código por e-mail)
+- Para o cadastro entrar direto no app sem etapa de confirmação de e-mail, desative **Confirm email** em **Authentication → Providers → Email** no painel do Supabase.
+- Assim que o cadastro é concluído, o trigger `handle_new_auth_user()` e a RPC `register_or_update_profile()` criam/atualizam o registro em `public.profiles` com `first_name`, `email`, `phone` e `phone_digits`.
+- Usuários já cadastrados podem escolher **Já sou cadastrado** e entrar informando e-mail e senha.
 
 ## Ordem das migrations
 
