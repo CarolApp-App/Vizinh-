@@ -34,6 +34,7 @@ interface AuthOnboardingViewProps {
   registeredProfiles: RegisteredProfileRecord[];
   /** Called when the user finishes registration/sign-in in local fallback mode or after Supabase OTP verification. */
   onCompleteLocal: (data: { firstName: string; email: string; phone: string }) => void;
+  supabaseReady?: boolean;
   hasAuthenticatedSession?: boolean;
   onCompleteExistingSession?: (data: {
     firstName: string;
@@ -57,10 +58,12 @@ export const AuthOnboardingView: React.FC<AuthOnboardingViewProps> = ({
   initialPhone = '',
   registeredProfiles,
   onCompleteLocal,
+  supabaseReady,
   hasAuthenticatedSession = false,
   onCompleteExistingSession,
   onSupabaseAuthenticated,
 }) => {
+  const cloudEnabled = supabaseReady ?? isSupabaseConfigured;
   const [mode, setMode] = useState<AuthMode>('cadastro');
   const [firstName, setFirstName] = useState(initialName);
   const [email, setEmail] = useState(initialEmail);
@@ -106,7 +109,7 @@ export const AuthOnboardingView: React.FC<AuthOnboardingViewProps> = ({
 
       const formattedPhone = formatPhoneBR(digits);
 
-      if (!isSupabaseConfigured) {
+      if (!cloudEnabled) {
         onCompleteLocal({
           firstName: cleanName,
           email: cleanEmail,
@@ -155,7 +158,7 @@ export const AuthOnboardingView: React.FC<AuthOnboardingViewProps> = ({
       return;
     }
 
-    if (!isSupabaseConfigured) {
+    if (!cloudEnabled) {
       const found = registeredProfiles.find(
         (p) => (p.email || '').trim().toLowerCase() === cleanEmail
       );
@@ -422,7 +425,7 @@ export const AuthOnboardingView: React.FC<AuthOnboardingViewProps> = ({
                   ) : (
                     <>
                       <span>
-                        {isSupabaseConfigured
+                        {cloudEnabled
                           ? mode === 'cadastro'
                             ? 'Cadastrar e enviar confirmação'
                             : 'Enviar acesso por e-mail'

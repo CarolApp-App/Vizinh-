@@ -5,11 +5,9 @@ import {
   normalizePhoneDigits,
 } from '../utils/notifications';
 
-const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-const rawAnonKey =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
-
-function isServiceRoleKey(token: string): boolean {
+function isUnsafePrivateKey(token: string): boolean {
+  if (!token) return false;
+  if (token.startsWith('sb_secret_')) return true;
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return false;
@@ -20,25 +18,100 @@ function isServiceRoleKey(token: string): boolean {
   }
 }
 
-export const isSupabaseUrlValid =
-  /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(rawUrl) || /^https?:\/\/.+/.test(rawUrl);
+function isValidSupabaseUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
-export const hasUnsafeKeyConfigured = Boolean(rawAnonKey) && isServiceRoleKey(rawAnonKey);
+function buildClient(url: string, anonKey: string): SupabaseClient {
+  return createClient(url, anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      // Allows Supabase Magic Link verification emails to automatically complete sign-in
+      detectSessionInUrl: true,
+      storageKey: 'vizinho_supabase_auth',
+    },
+  });
+}
 
-export const isSupabaseConfigured =
-  Boolean(rawUrl) && Boolean(rawAnonKey) && isSupabaseUrlValid && !hasUnsafeKeyConfigured;
+const buildUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const buildAnonKey =
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(rawUrl, rawAnonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        // Allows Supabase Magic Link verification emails to automatically complete sign-in
-        detectSessionInUrl: true,
-        storageKey: 'vizinho_supabase_auth',
-      },
-    })
+export let isSupabaseUrlValid = isValidSupabaseUrl(buildUrl);
+export let hasUnsafeKeyConfigured = Boolean(buildAnonKey) && isUnsafePrivateKey(buildAnonKey);
+export let isSupabaseConfigured =
+  Boolean(buildUrl) && Boolean(buildAnonKey) && isSupabaseUrlValid && !hasUnsafeKeyConfigured;
+
+export let supabase: SupabaseClient | null = isSupabaseConfigured
+  ? buildClient(buildUrl, buildAnonKey)
   : null;
+
+let runtimeInitPromise: Promise<boolean> | null = null;
+
+/**
+ * Loads public Supabase config from `/api/config` when build-time VITE_* vars
+ * were not embedded (for example, keys set via Publish → Secrets at runtime).
+ */
+export function initSupabaseRuntimeConfig(): Promise<boolean> {
+  if (isSupabaseConfigured && supabase) {
+    return Promise.resolve(true);
+  }
+  if (runtimeInitPromise) {
+    return runtimeInitPromise;
+  }
+
+  runtimeInitPromise = (async () => {
+    try {
+      const res = await fetch('/api/config', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return false;
+
+      const data = (await res.json()) as {
+        configured?: boolean;
+        supabaseUrl?: string | null;
+        supabaseAnonKey?: string | null;
+      };
+
+      const url = (data.supabaseUrl || '').trim();
+      const key = (data.supabaseAnonKey || '').trim();
+      if (!data.configured || !url || !key) return false;
+
+      const urlValid = isValidSupabaseUrl(url);
+      const unsafe = isUnsafePrivateKey(key);
+      isSupabaseUrlValid = urlValid;
+      hasUnsafeKeyConfigured = unsafe;
+
+      if (!urlValid || unsafe) {
+        return false;
+      }
+
+      supabase = buildClient(url, key);
+      isSupabaseConfigured = true;
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  return runtimeInitPromise;
+}
 
 export interface RegistrationPayload {
   firstName: string;
@@ -57,7 +130,7 @@ export async function requestEmailRegistrationOtp(
   if (!supabase) {
     return {
       error:
-        'As chaves públicas do Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) não estão disponíveis neste ambiente.',
+        'As chaves públicas do Supabase não estão disponíveis neste ambiente.',
     };
   }
 
@@ -106,7 +179,7 @@ export async function requestEmailSignInOtp(
   if (!supabase) {
     return {
       error:
-        'As chaves públicas do Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) não estão disponíveis neste ambiente.',
+        'As chaves públicas do Supabase não estão disponíveis neste ambiente.',
     };
   }
 
@@ -190,7 +263,11 @@ function translateSupabaseAuthError(message: string): string {
   if (lower.includes('expired') || lower.includes('invalid') || lower.includes('token')) {
     return 'Código inválido ou expirado. Solicite um novo código ou clique no link enviado no e-mail.';
   }
-  if (lower.includes('rate limit') || lower.includes('too many') || lower.includes('security purposes')) {
+  if (
+    lower.includes('rate limit') ||
+    lower.includes('too many') ||
+    lower.includes('security purposes')
+  ) {
     return 'Aguarde alguns segundos antes de solicitar um novo e-mail de acesso.';
   }
   return message || 'Não foi possível concluir a autenticação agora.';

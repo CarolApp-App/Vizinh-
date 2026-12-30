@@ -77,6 +77,7 @@ import {
   triggerDeviceNotification,
 } from './utils/notifications';
 import {
+  initSupabaseRuntimeConfig,
   isSupabaseConfigured,
   signOutSupabase,
   supabase,
@@ -297,7 +298,8 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [authPhone, setAuthPhone] = useState<string | null>(null);
   const [isServerAdmin, setIsServerAdmin] = useState(false);
-  const [authSessionChecked, setAuthSessionChecked] = useState(!isSupabaseConfigured);
+  const [supabaseReady, setSupabaseReady] = useState(isSupabaseConfigured);
+  const [authSessionChecked, setAuthSessionChecked] = useState(false);
   const seenRemoteAlertIdsRef = useRef<Set<string>>(new Set());
   const [dismissedCheckinIds, setDismissedCheckinIds] = useState<string[]>([]);
   const [dismissedWorkIds, setDismissedWorkIds] = useState<string[]>([]);
@@ -368,13 +370,10 @@ export default function App() {
     };
   }, []);
 
-  // Restore Supabase Auth session (including Magic Link callback) & hydrate profile
+  // Load runtime Supabase config (Publish → Secrets), restore session & hydrate profile
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      setAuthSessionChecked(true);
-      return;
-    }
     let active = true;
+    let unsubscribeAuth: (() => void) | null = null;
 
     const applySession = async (
       session: { user?: { id: string; email?: string | null; phone?: string | null } } | null
@@ -405,23 +404,37 @@ export default function App() {
       setAuthSessionChecked(true);
     };
 
-    void supabase.auth.getSession().then(({ data }) => {
-      void applySession(data.session);
-    });
+    const bootstrap = async () => {
+      const configured = await initSupabaseRuntimeConfig();
+      if (!active) return;
+      setSupabaseReady(configured);
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      void applySession(session);
-    });
+      if (!configured || !supabase) {
+        setAuthSessionChecked(true);
+        return;
+      }
+
+      const client = supabase;
+      const { data } = await client.auth.getSession();
+      await applySession(data.session);
+
+      const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+        void applySession(session);
+      });
+      unsubscribeAuth = () => listener.subscription.unsubscribe();
+    };
+
+    void bootstrap();
 
     return () => {
       active = false;
-      listener.subscription.unsubscribe();
+      unsubscribeAuth?.();
     };
   }, []);
 
   // Load Supabase visible alerts/pets/ADM report & subscribe to Realtime area events
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !authUserId) return;
+    if (!supabaseReady || !supabase || !authUserId) return;
     const client = supabase;
     let active = true;
 
@@ -526,7 +539,7 @@ export default function App() {
       active = false;
       void client.removeChannel(channel);
     };
-  }, [authUserId, authPhone, isServerAdmin, profile.notifications, showPushBanner]);
+  }, [supabaseReady, authUserId, authPhone, isServerAdmin, profile.notifications, showPushBanner]);
 
   // Auto-expire non-pet alerts from other neighbors after 12h (keep author's own until closed)
   useEffect(() => {
@@ -1445,7 +1458,7 @@ export default function App() {
   ];
 
   const isRegistered = isUserRegistered(profile.name, profile.email, profile.phone);
-  const needsOnboarding = isSupabaseConfigured
+  const needsOnboarding = supabaseReady
     ? !authUserId || !isRegistered
     : !isRegistered;
 
@@ -1469,6 +1482,7 @@ export default function App() {
           initialPhone={profile.phone}
           registeredProfiles={registeredProfiles}
           onCompleteLocal={handleCompleteLocalOnboarding}
+          supabaseReady={supabaseReady}
           hasAuthenticatedSession={Boolean(authUserId)}
           onCompleteExistingSession={async (data) => {
             if (!authUserId) return 'Sessão expirada. Entre novamente.';
@@ -1789,7 +1803,7 @@ export default function App() {
           <ProfileView
             profile={profile}
             registeredProfiles={
-              (isSupabaseConfigured
+              (supabaseReady
                 ? isServerAdmin
                 : isAdminPhone(profile.phone))
                 ? registeredProfiles
@@ -1810,6 +1824,7 @@ export default function App() {
             authEmail={authEmail}
             authPhone={authPhone}
             isServerAdmin={isServerAdmin}
+            supabaseReady={supabaseReady}
             onSignOut={handleSignOut}
           />
         )}

@@ -51,6 +51,7 @@ interface ProfileViewProps {
   authEmail?: string | null;
   authPhone?: string | null;
   isServerAdmin?: boolean;
+  supabaseReady?: boolean;
   onSignOut?: () => void;
 }
 
@@ -116,8 +117,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   authEmail = null,
   authPhone = null,
   isServerAdmin = false,
+  supabaseReady,
   onSignOut,
 }) => {
+  const cloudEnabled = supabaseReady ?? isSupabaseConfigured;
   const [nameInput, setNameInput] = useState(profile.name);
   const [phoneInput, setPhoneInput] = useState(profile.phone);
   const [emailInput, setEmailInput] = useState(profile.email || '');
@@ -148,7 +151,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const profileComplete = isUserRegistered(profile.name, profile.email, profile.phone);
   const isCloudVerified = Boolean(authUserId);
-  const isAdm = isSupabaseConfigured
+  const isAdm = cloudEnabled
     ? isServerAdmin
     : isAdminPhone(profile.phone);
 
@@ -440,7 +443,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Exclusive ADM Report */}
       {isAdm && (
         <AdminProfilesReport
-          adminPhone={isSupabaseConfigured && authPhone ? authPhone : profile.phone}
+          adminPhone={cloudEnabled && authPhone ? authPhone : profile.phone}
           profiles={registeredProfiles}
         />
       )}
