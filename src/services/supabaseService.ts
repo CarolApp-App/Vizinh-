@@ -351,22 +351,29 @@ export async function fetchVisiblePetsFromSupabase(): Promise<PetListing[]> {
   );
 }
 
-export async function fetchAdminProfilesFromSupabase(): Promise<RegisteredProfileRecord[]> {
-  if (!supabase) return [];
+export async function fetchAdminProfilesFromSupabase(): Promise<{
+  data: RegisteredProfileRecord[];
+  error: string | null;
+}> {
+  if (!supabase) return { data: [], error: 'Supabase não configurado.' };
   const { data, error } = await supabase.rpc('admin_list_profiles');
-  if (error || !Array.isArray(data)) return [];
+  if (error) return { data: [], error: error.message };
+  if (!Array.isArray(data)) return { data: [], error: null };
 
-  return (data as RpcProfileRow[]).map((row) => ({
-    phoneDigits: row.phone_digits,
-    name: row.first_name || row.name || 'Sem nome',
-    phone: row.phone,
-    email: row.email || undefined,
-    neighborhood: row.neighborhood,
-    baseStreet: row.base_street,
-    radiusMeters: row.radius_meters,
-    registeredAt: row.registered_at || row.created_at || row.updated_at,
-    updatedAt: row.updated_at,
-  }));
+  return {
+    data: (data as RpcProfileRow[]).map((row) => ({
+      phoneDigits: row.phone_digits,
+      name: row.first_name || row.name || 'Sem nome',
+      phone: row.phone,
+      email: row.email || undefined,
+      neighborhood: row.neighborhood,
+      baseStreet: row.base_street,
+      radiusMeters: row.radius_meters,
+      registeredAt: row.registered_at || row.created_at || row.updated_at,
+      updatedAt: row.updated_at,
+    })),
+    error: null,
+  };
 }
 
 export async function publishAlertToSupabase(

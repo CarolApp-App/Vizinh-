@@ -385,15 +385,35 @@ export default function App() {
       setAuthPhone(user?.phone ?? null);
 
       if (user?.id) {
-        const { data: remoteProf } = await fetchMyProfileFromSupabase();
+        const { data: remoteProf, error: profErr } = await fetchMyProfileFromSupabase();
         if (!active) return;
-        if (remoteProf) {
+        if (profErr) {
+          showToast(`Não foi possível carregar seu perfil do Supabase: ${profErr}`);
+        } else if (remoteProf) {
           setIsServerAdmin(remoteProf.isAdmin);
-          setProfile((prev) => ({
-            ...prev,
-            ...remoteProf.profile,
-            email: user.email || remoteProf.profile.email || prev.email || '',
-          }));
+          setProfile((prev) => {
+            const sameEmail =
+              !prev.email ||
+              !user.email ||
+              prev.email.trim().toLowerCase() === user.email.trim().toLowerCase();
+            const mergedName =
+              remoteProf.profile.name || (sameEmail ? prev.name : '');
+            const mergedPhone =
+              remoteProf.profile.phone || (sameEmail ? prev.phone : '');
+            return {
+              ...prev,
+              ...remoteProf.profile,
+              name: mergedName,
+              phone: mergedPhone,
+              initials:
+                remoteProf.profile.initials && remoteProf.profile.initials !== '?'
+                  ? remoteProf.profile.initials
+                  : mergedName
+                    ? getInitials(mergedName)
+                    : '?',
+              email: user.email || remoteProf.profile.email || (sameEmail ? prev.email : '') || '',
+            };
+          });
           if (remoteProf.lat !== null && remoteProf.lng !== null) {
             setMapCenter({ lat: remoteProf.lat, lng: remoteProf.lng });
           }
@@ -491,8 +511,9 @@ export default function App() {
       }
 
       if (isServerAdmin || (authPhone && isAdminPhone(authPhone))) {
-        const adminList = await fetchAdminProfilesFromSupabase();
-        if (active && adminList.length > 0) {
+        const { data: adminList, error: adminErr } =
+          await fetchAdminProfilesFromSupabase();
+        if (active && !adminErr) {
           setRegisteredProfiles(adminList);
         }
       }
@@ -1270,7 +1291,11 @@ export default function App() {
     setProfile(next);
     setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
     if (isSupabaseConfigured && authUserId) {
-      void syncProfileToSupabase(authUserId, next, mapCenter);
+      void syncProfileToSupabase(authUserId, next, mapCenter).then(({ error }) => {
+        if (error) {
+          showToast(`Erro ao sincronizar raio no Supabase: ${error}`);
+        }
+      });
     }
     showToast(
       `Raio atualizado para ${radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`}.`
@@ -1287,7 +1312,11 @@ export default function App() {
         },
       };
       if (isSupabaseConfigured && authUserId) {
-        void syncProfileToSupabase(authUserId, next, mapCenter);
+        void syncProfileToSupabase(authUserId, next, mapCenter).then(({ error }) => {
+          if (error) {
+            showToast(`Erro ao sincronizar preferências no Supabase: ${error}`);
+          }
+        });
       }
       return next;
     });
@@ -1301,15 +1330,22 @@ export default function App() {
     if (isSupabaseConfigured && authUserId) {
       void syncProfileToSupabase(authUserId, next, mapCenter).then(({ data, error }) => {
         if (error) {
-          showToast(`Não foi possível atualizar no servidor: ${error}`);
+          showToast(`Não foi possível salvar no Supabase: ${error}`);
           return;
         }
         if (data) {
           setIsServerAdmin(data.isAdmin);
+          setProfile((prev) => ({
+            ...prev,
+            ...data.profile,
+            email: authEmail || data.profile.email || prev.email || '',
+          }));
         }
+        showToast('Perfil salvo e sincronizado com o Supabase.');
       });
+      return;
     }
-    showToast('Perfil salvo com sucesso.');
+    showToast('Perfil salvo neste aparelho.');
   };
 
   const handleCompleteLocalOnboarding = (data: {
@@ -1356,29 +1392,42 @@ export default function App() {
       setRegisteredProfiles((list) => upsertRegisteredProfile(list, candidate));
       void syncProfileToSupabase(userId, candidate, mapCenter).then(({ data, error }) => {
         if (error) {
-          showToast(error);
+          showToast(`Erro ao gravar cadastro no Supabase: ${error}`);
           return;
         }
-        if (data) {
-          setIsServerAdmin(data.isAdmin);
-          setProfile((prev) => ({ ...prev, ...data.profile }));
-        }
-      });
-    } else {
-      void fetchMyProfileFromSupabase().then(({ data }) => {
         if (data) {
           setIsServerAdmin(data.isAdmin);
           setProfile((prev) => ({
             ...prev,
             ...data.profile,
+            name: data.profile.name || prev.name,
+            phone: data.profile.phone || prev.phone,
+            email: verifiedEmail || data.profile.email || prev.email || '',
+          }));
+        }
+        showToast('Acesso confirmado e salvo no Supabase!');
+      });
+    } else {
+      void fetchMyProfileFromSupabase().then(({ data, error }) => {
+        if (error) {
+          showToast(`Não foi possível carregar seu perfil: ${error}`);
+          return;
+        }
+        if (data) {
+          setIsServerAdmin(data.isAdmin);
+          setProfile((prev) => ({
+            ...prev,
+            ...data.profile,
+            name: data.profile.name || prev.name,
+            phone: data.profile.phone || prev.phone,
             email: verifiedEmail || data.profile.email || prev.email || '',
           }));
         }
       });
+      showToast('Acesso confirmado! Bem-vindo(a) ao Vizinhô.');
     }
 
     setActiveTab('inicio');
-    showToast('Acesso confirmado! Bem-vindo(a) ao Vizinhô.');
   };
 
   const handleSignOut = () => {
