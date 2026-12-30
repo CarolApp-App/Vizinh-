@@ -12,6 +12,8 @@ import {
   Trash2,
   AlertCircle,
   Smartphone,
+  ShieldCheck,
+  LogOut,
 } from 'lucide-react';
 import {
   MonitoringRadius,
@@ -23,12 +25,13 @@ import {
   formatPhoneBR,
   getInitials,
   isAdminPhone,
-  isProfileReadyForAlerts,
-  isValidOptionalEmail,
+  isUserRegistered,
+  isValidEmail,
   MobileNotificationPermission,
 } from '../utils/notifications';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AdminProfilesReport } from './AdminProfilesReport';
+import { isSupabaseConfigured } from '../lib/supabase';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -44,6 +47,11 @@ interface ProfileViewProps {
   onChangeRadius: (radius: MonitoringRadius) => void;
   onToggleNotification: (key: keyof NotificationPrefs) => void;
   alertsInsideRadiusCount: number;
+  authUserId?: string | null;
+  authEmail?: string | null;
+  authPhone?: string | null;
+  isServerAdmin?: boolean;
+  onSignOut?: () => void;
 }
 
 const NOTIF_OPTIONS: {
@@ -104,6 +112,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onChangeRadius,
   onToggleNotification,
   alertsInsideRadiusCount,
+  authUserId = null,
+  authEmail = null,
+  authPhone = null,
+  isServerAdmin = false,
+  onSignOut,
 }) => {
   const [nameInput, setNameInput] = useState(profile.name);
   const [phoneInput, setPhoneInput] = useState(profile.phone);
@@ -133,14 +146,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   }, [highlightProfileForm]);
 
-  const profileComplete = isProfileReadyForAlerts(profile.name, profile.phone);
-  const isAdm = isAdminPhone(profile.phone);
+  const profileComplete = isUserRegistered(profile.name, profile.email, profile.phone);
+  const isCloudVerified = Boolean(authUserId);
+  const isAdm = isSupabaseConfigured
+    ? isServerAdmin
+    : isAdminPhone(profile.phone);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameInput.trim();
     const digits = phoneInput.replace(/\D/g, '');
-    const cleanEmail = emailInput.trim();
+    const cleanEmail = (isCloudVerified && authEmail ? authEmail : emailInput).trim().toLowerCase();
 
     if (cleanName.length < 2) {
       setFormError('Informe seu primeiro nome (mínimo 2 letras).');
@@ -148,11 +164,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       return;
     }
     if (digits.length < 10) {
-      setFormError('Informe um telefone válido com DDD (ex: (11) 99999-9999).');
+      setFormError('Informe um telefone válido com DDD (ex: (41) 99999-9999).');
       return;
     }
-    if (!isValidOptionalEmail(cleanEmail)) {
-      setFormError('Informe um e-mail válido ou deixe o campo em branco.');
+    if (!isValidEmail(cleanEmail)) {
+      setFormError('Informe um e-mail válido.');
       return;
     }
 
@@ -310,22 +326,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="sm:col-span-2">
             <label
               htmlFor="profile-email"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
             >
-              E-mail (opcional)
+              E-mail de acesso <span className="text-[#EF4444]">*</span>
             </label>
             <input
               id="profile-email"
               type="email"
               inputMode="email"
-              value={emailInput}
+              readOnly={isCloudVerified && Boolean(authEmail)}
+              value={isCloudVerified && authEmail ? authEmail : emailInput}
               onChange={(e) => {
                 setEmailInput(e.target.value);
                 setFormError(null);
               }}
-              placeholder="Ex: voce@email.com"
+              placeholder="voce@email.com"
               autoComplete="email"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+              className={`w-full min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E] ${
+                isCloudVerified && authEmail ? 'opacity-75 cursor-not-allowed' : ''
+              }`}
             />
           </div>
 
@@ -382,10 +401,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </form>
 
-      {/* Exclusive ADM Report (ONLY visible when saved profile phone is 41987793974) */}
+      {/* Connected Account & Sign Out Card */}
+      <div className="rounded-2xl bg-white dark:bg-[#1C1D1F] border border-slate-200/75 dark:border-white/8 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              isCloudVerified
+                ? 'bg-[#10B981]/15 text-[#10B981]'
+                : 'bg-[#0F766E]/12 text-[#0F766E] dark:text-[#2DD4BF]'
+            }`}
+          >
+            <ShieldCheck size={20} />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              {isCloudVerified ? 'Conta verificada' : 'Cadastro ativo neste aparelho'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {isCloudVerified
+                ? `Conectado como ${profile.name} (${authEmail || profile.email}). Seus alertas e fotos sincronizam em tempo real na sua área.`
+                : `Conectado como ${profile.name} (${profile.email}).`}
+            </p>
+          </div>
+        </div>
+
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/16 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <LogOut size={14} />
+            <span>Sair da conta</span>
+          </button>
+        )}
+      </div>
+
+      {/* Exclusive ADM Report */}
       {isAdm && (
         <AdminProfilesReport
-          adminPhone={profile.phone}
+          adminPhone={isSupabaseConfigured && authPhone ? authPhone : profile.phone}
           profiles={registeredProfiles}
         />
       )}

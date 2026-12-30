@@ -339,6 +339,8 @@ export interface AlertItem {
   falseAlarmVotes: number;
   userVote?: 'confirm' | 'active' | 'resolved' | 'false';
   petId?: string;
+  authorId?: string;
+  canResolve?: boolean;
   createdByPhone?: string;
   serviceType?: ServiceType;
   providerName?: string;
@@ -370,6 +372,7 @@ export interface PetListing {
   createdAt?: string;
   lastCheckedAt?: string;
   createdByPhone?: string;
+  authorId?: string;
 }
 
 export interface NeighborGroup {

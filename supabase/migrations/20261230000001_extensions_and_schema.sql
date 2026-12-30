@@ -1,9 +1,12 @@
 -- =============================================================================
--- Vizinhô · Migration 001: Extensions, Enums, Core Schema & Spatial Indexes
+-- Vizinhô · Migration 001: Extensions, Enums, Core Schema & Auth Profile Trigger
 -- Target: Supabase (PostgreSQL + PostGIS)
+-- Auth model: Cadastro obrigatório por Primeiro Nome + E-mail + Telefone
+--             (Email OTP / Magic Link no Supabase Auth, sem exigir SMS pago).
+-- Safe & idempotent: pode ser executado em banco novo ou já existente.
 -- =============================================================================
 
--- Extensions (installed in the standard Supabase `extensions` schema)
+-- Extensions (standard Supabase `extensions` schema)
 create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
 create extension if not exists postgis with schema extensions;
@@ -67,7 +70,7 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- 2. Utility Functions & Triggers
+-- 2. Utility Functions
 -- -----------------------------------------------------------------------------
 
 -- Strips non-digits and optional leading Brazilian country code (55)
@@ -84,6 +87,24 @@ as $$
   from (
     select regexp_replace(coalesce(raw, ''), '\D', '', 'g') as digits
   ) d;
+$$;
+
+create or replace function public.compute_initials(raw text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when parts.cnt = 0 then '?'
+    when parts.cnt = 1 then upper(left(parts.arr[1], 2))
+    else upper(left(parts.arr[1], 1) || left(parts.arr[parts.cnt], 1))
+  end
+  from (
+    select
+      coalesce(array_remove(regexp_split_to_array(btrim(coalesce(raw, '')), '\s+'), ''), array[]::text[]) as arr,
+      coalesce(array_length(array_remove(regexp_split_to_array(btrim(coalesce(raw, '')), '\s+'), ''), 1), 0) as cnt
+  ) parts;
 $$;
 
 create or replace function public.set_updated_at()
@@ -118,8 +139,9 @@ begin
 end;
 $$;
 
--- Verified ADM check: strictly phone 41987793974 confirmed in auth.users
--- (never relies on an unverified client-editable column).
+-- Verified ADM check: ONLY confirmed auth.users.phone = 41987793974
+-- OR server-assigned raw_app_meta_data.role = 'admin'.
+-- Never trusts editable user_metadata or client profile columns.
 create or replace function public.is_admin_user()
 returns boolean
 language sql
@@ -138,18 +160,19 @@ as $$
   );
 $$;
 
-revoke all on function public.is_admin_user() from public;
+revoke all on function public.is_admin_user() from public, anon;
 grant execute on function public.is_admin_user() to authenticated;
 
 -- -----------------------------------------------------------------------------
--- 3. Profiles Table (starts blank until user completes name + phone)
+-- 3. Profiles Table (Primeiro Nome + E-mail + Telefone obrigatórios)
 -- -----------------------------------------------------------------------------
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
+  first_name text not null default '',
   name text not null default '',
   phone text not null default '',
   phone_digits text generated always as (public.normalize_phone_br(phone)) stored,
-  email text,
+  email text not null default '',
   initials text not null default '?',
   neighborhood text not null default '',
   base_street text not null default '', -- Never store exact house number
@@ -167,6 +190,7 @@ create table if not exists public.profiles (
     'servicos', true
   ),
   emergency_contacts jsonb not null default '[]'::jsonb,
+  registered_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint chk_profile_email check (
@@ -185,10 +209,25 @@ create table if not exists public.profiles (
   )
 );
 
--- Prevent spoofing another user's phone number (especially the ADM number)
+-- Safe upgrade columns if migrating from an earlier Vizinhô schema
+alter table public.profiles add column if not exists first_name text not null default '';
+alter table public.profiles add column if not exists registered_at timestamptz;
+
+-- Backfill first_name for existing rows if empty
+update public.profiles
+set first_name = split_part(btrim(name), ' ', 1)
+where btrim(first_name) = '' and btrim(name) <> '';
+
+alter table public.profiles enable row level security;
+
+-- Prevent spoofing another user's phone number or email
 create unique index if not exists idx_profiles_phone_digits_unique
   on public.profiles (phone_digits)
   where length(phone_digits) >= 10;
+
+create unique index if not exists idx_profiles_email_lower_unique
+  on public.profiles (lower(btrim(email)))
+  where email is not null and btrim(email) <> '';
 
 create index if not exists idx_profiles_location_geog
   on public.profiles using gist (location_geog);
@@ -196,7 +235,7 @@ create index if not exists idx_profiles_location_geog
 create index if not exists idx_profiles_neighborhood_lower
   on public.profiles (lower(btrim(neighborhood)));
 
-create or replace function public.protect_admin_phone()
+create or replace function public.protect_admin_phone_and_email()
 returns trigger
 language plpgsql
 security definer
@@ -204,20 +243,48 @@ set search_path = ''
 as $$
 declare
   v_auth_phone text;
+  v_auth_email text;
+  v_app_role text;
   v_jwt_role text;
 begin
+  -- Keep first_name and name synchronized
+  if btrim(coalesce(new.first_name, '')) = '' and btrim(coalesce(new.name, '')) <> '' then
+    new.first_name := split_part(btrim(new.name), ' ', 1);
+  end if;
+  if btrim(coalesce(new.name, '')) = '' and btrim(coalesce(new.first_name, '')) <> '' then
+    new.name := btrim(new.first_name);
+  end if;
+  new.initials := public.compute_initials(coalesce(nullif(btrim(new.first_name), ''), new.name));
+
+  -- Stamp registered_at the first time all 3 required fields are complete
+  if new.registered_at is null
+     and length(btrim(coalesce(new.first_name, ''))) >= 2
+     and length(public.normalize_phone_br(new.phone)) >= 10
+     and coalesce(new.email, '') ~* '^[^\s@]+@[^\s@]+\.[^\s@]+$' then
+    new.registered_at := now();
+  end if;
+
   v_jwt_role := current_setting('request.jwt.claim.role', true);
-  if v_jwt_role = 'service_role' or auth.uid() is null then
+  if v_jwt_role = 'service_role' then
     return new;
   end if;
 
-  if public.normalize_phone_br(new.phone) = '41987793974' then
-    select public.normalize_phone_br(u.phone)
-      into v_auth_phone
-    from auth.users u
-    where u.id = auth.uid();
+  select
+    public.normalize_phone_br(u.phone),
+    lower(btrim(coalesce(u.email, ''))),
+    coalesce(u.raw_app_meta_data ->> 'role', '')
+    into v_auth_phone, v_auth_email, v_app_role
+  from auth.users u
+  where u.id = new.id;
 
-    if v_auth_phone is distinct from '41987793974' then
+  -- Never allow changing profile email away from the verified auth.users email
+  if v_auth_email <> '' and lower(btrim(coalesce(new.email, ''))) <> v_auth_email then
+    new.email := v_auth_email;
+  end if;
+
+  -- Reserve ADM phone 41987793974 strictly for verified admin account
+  if public.normalize_phone_br(new.phone) = '41987793974' then
+    if v_auth_phone is distinct from '41987793974' and v_app_role is distinct from 'admin' then
       raise exception 'Este número de telefone é reservado ao administrador verificado.';
     end if;
   end if;
@@ -226,44 +293,149 @@ begin
 end;
 $$;
 
-drop trigger if exists trg_profiles_updated_at on public.profiles;
-create trigger trg_profiles_updated_at
-  before update on public.profiles
-  for each row execute function public.set_updated_at();
+do $$
+begin
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_profiles_updated_at'
+      and c.relname = 'profiles' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_profiles_updated_at
+      before update on public.profiles
+      for each row execute function public.set_updated_at();
+  end if;
 
-drop trigger if exists trg_profiles_location_geog on public.profiles;
-create trigger trg_profiles_location_geog
-  before insert or update of lat, lng on public.profiles
-  for each row execute function public.sync_location_geog();
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_profiles_location_geog'
+      and c.relname = 'profiles' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_profiles_location_geog
+      before insert or update of lat, lng on public.profiles
+      for each row execute function public.sync_location_geog();
+  end if;
 
-drop trigger if exists trg_profiles_protect_admin_phone on public.profiles;
-create trigger trg_profiles_protect_admin_phone
-  before insert or update of phone on public.profiles
-  for each row execute function public.protect_admin_phone();
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_profiles_protect_identity'
+      and c.relname = 'profiles' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_profiles_protect_identity
+      before insert or update on public.profiles
+      for each row execute function public.protect_admin_phone_and_email();
+  end if;
+end $$;
 
--- Auto-create blank profile row when a new auth user signs up
+-- Auto-create / hydrate profile row from auth.users (first_name + email + phone)
+-- Protects ADM phone from unverified raw_user_meta_data spoofing and handles
+-- duplicate phone gracefully so Supabase Auth signup never crashes.
 create or replace function public.handle_new_auth_user()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_first_name text;
+  v_name text;
+  v_email text;
+  v_phone text;
+  v_digits text;
+  v_is_verified_admin boolean;
 begin
-  insert into public.profiles (id, email, phone)
+  v_first_name := btrim(coalesce(
+    nullif(new.raw_user_meta_data ->> 'first_name', ''),
+    split_part(coalesce(new.raw_user_meta_data ->> 'name', ''), ' ', 1),
+    ''
+  ));
+  v_name := btrim(coalesce(
+    nullif(new.raw_user_meta_data ->> 'name', ''),
+    v_first_name,
+    ''
+  ));
+  v_email := lower(btrim(coalesce(new.email, '')));
+  v_is_verified_admin := (
+    public.normalize_phone_br(new.phone) = '41987793974'
+    or coalesce(new.raw_app_meta_data ->> 'role', '') = 'admin'
+  );
+
+  v_phone := btrim(coalesce(
+    nullif(new.phone, ''),
+    nullif(new.raw_user_meta_data ->> 'phone', ''),
+    ''
+  ));
+  v_digits := public.normalize_phone_br(v_phone);
+
+  -- Never let unverified signup metadata claim the ADM phone number
+  if v_digits = '41987793974' and not v_is_verified_admin then
+    v_phone := '';
+    v_digits := '';
+  end if;
+
+  -- Avoid failing auth.users insert if the metadata phone already exists
+  if length(v_digits) >= 10 and exists (
+    select 1 from public.profiles p
+    where p.phone_digits = v_digits and p.id <> new.id
+  ) then
+    v_phone := '';
+    v_digits := '';
+  end if;
+
+  insert into public.profiles (
+    id,
+    first_name,
+    name,
+    email,
+    phone,
+    initials,
+    registered_at
+  )
   values (
     new.id,
-    nullif(btrim(coalesce(new.email, '')), ''),
-    coalesce(new.phone, '')
+    v_first_name,
+    v_name,
+    v_email,
+    v_phone,
+    public.compute_initials(coalesce(nullif(v_first_name, ''), v_name)),
+    case
+      when length(v_first_name) >= 2
+           and length(v_digits) >= 10
+           and v_email ~* '^[^\s@]+@[^\s@]+\.[^\s@]+$'
+        then now()
+      else null
+    end
   )
-  on conflict (id) do nothing;
+  on conflict (id) do update
+    set
+      email = case when excluded.email <> '' then excluded.email else public.profiles.email end,
+      first_name = case when btrim(public.profiles.first_name) = '' then excluded.first_name else public.profiles.first_name end,
+      name = case when btrim(public.profiles.name) = '' then excluded.name else public.profiles.name end,
+      phone = case when length(public.profiles.phone_digits) < 10 then excluded.phone else public.profiles.phone end;
+
   return new;
 end;
 $$;
 
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_auth_user();
+do $$
+begin
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'on_auth_user_created'
+      and c.relname = 'users' and n.nspname = 'auth' and not t.tgisinternal
+  ) then
+    create trigger on_auth_user_created
+      after insert on auth.users
+      for each row execute function public.handle_new_auth_user();
+  end if;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- 4. Pets Table (3-day check-in lifecycle; author-only resolve/delete)
@@ -299,22 +471,13 @@ create table if not exists public.pets (
   )
 );
 
+alter table public.pets enable row level security;
+
 create index if not exists idx_pets_author_id on public.pets (author_id);
 create index if not exists idx_pets_location_geog on public.pets using gist (location_geog);
 create index if not exists idx_pets_neighborhood_lower on public.pets (lower(btrim(neighborhood)));
 create index if not exists idx_pets_status_checkin on public.pets (status, last_checked_at);
 
-drop trigger if exists trg_pets_updated_at on public.pets;
-create trigger trg_pets_updated_at
-  before update on public.pets
-  for each row execute function public.set_updated_at();
-
-drop trigger if exists trg_pets_location_geog on public.pets;
-create trigger trg_pets_location_geog
-  before insert or update of lat, lng on public.pets
-  for each row execute function public.sync_location_geog();
-
--- Stamp verified profile phone on pet insert
 create or replace function public.stamp_pet_author_phone()
 returns trigger
 language plpgsql
@@ -333,15 +496,49 @@ begin
 end;
 $$;
 
-drop trigger if exists trg_pets_stamp_author_phone on public.pets;
-create trigger trg_pets_stamp_author_phone
-  before insert on public.pets
-  for each row execute function public.stamp_pet_author_phone();
+do $$
+begin
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_pets_updated_at'
+      and c.relname = 'pets' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_pets_updated_at
+      before update on public.pets
+      for each row execute function public.set_updated_at();
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_pets_location_geog'
+      and c.relname = 'pets' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_pets_location_geog
+      before insert or update of lat, lng on public.pets
+      for each row execute function public.sync_location_geog();
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_pets_stamp_author_phone'
+      and c.relname = 'pets' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_pets_stamp_author_phone
+      before insert on public.pets
+      for each row execute function public.stamp_pet_author_phone();
+  end if;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- 5. Alerts Table
 --    - seguranca/clima/servicos: expires_at = created_at + 12 hours
---      (hidden from neighbors after 12h, ALWAYS remains visible to author until deleted)
+--      (hidden from neighbors after 12h, ALWAYS visible to author until deleted)
 --    - pets: expires_at = NULL (3-day check-in; author-only resolve/delete)
 --    - obras: expires_at = NULL (10-day check-in; never auto-expires)
 -- -----------------------------------------------------------------------------
@@ -382,6 +579,8 @@ create table if not exists public.alerts (
   )
 );
 
+alter table public.alerts enable row level security;
+
 create index if not exists idx_alerts_author_id on public.alerts (author_id);
 create index if not exists idx_alerts_location_geog on public.alerts using gist (location_geog);
 create index if not exists idx_alerts_neighborhood_lower on public.alerts (lower(btrim(neighborhood)));
@@ -406,23 +605,47 @@ begin
 end;
 $$;
 
-drop trigger if exists trg_alerts_updated_at on public.alerts;
-create trigger trg_alerts_updated_at
-  before update on public.alerts
-  for each row execute function public.set_updated_at();
+do $$
+begin
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_alerts_updated_at'
+      and c.relname = 'alerts' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_alerts_updated_at
+      before update on public.alerts
+      for each row execute function public.set_updated_at();
+  end if;
 
-drop trigger if exists trg_alerts_location_geog on public.alerts;
-create trigger trg_alerts_location_geog
-  before insert or update of lat, lng on public.alerts
-  for each row execute function public.sync_location_geog();
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_alerts_location_geog'
+      and c.relname = 'alerts' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_alerts_location_geog
+      before insert or update of lat, lng on public.alerts
+      for each row execute function public.sync_location_geog();
+  end if;
 
-drop trigger if exists trg_alerts_lifecycle on public.alerts;
-create trigger trg_alerts_lifecycle
-  before insert or update of category, pet_id on public.alerts
-  for each row execute function public.apply_alert_lifecycle();
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_alerts_lifecycle'
+      and c.relname = 'alerts' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_alerts_lifecycle
+      before insert or update of category, pet_id on public.alerts
+      for each row execute function public.apply_alert_lifecycle();
+  end if;
+end $$;
 
 -- -----------------------------------------------------------------------------
--- 6. Alert / Pet Photographs Metadata Table (1 or many photos per alert/pet)
+-- 6. Alert / Pet Photographs Metadata Table
 -- -----------------------------------------------------------------------------
 create table if not exists public.alert_photos (
   id uuid primary key default gen_random_uuid(),
@@ -445,6 +668,8 @@ create table if not exists public.alert_photos (
   )
 );
 
+alter table public.alert_photos enable row level security;
+
 create index if not exists idx_alert_photos_alert_id on public.alert_photos (alert_id)
   where alert_id is not null;
 create index if not exists idx_alert_photos_pet_id on public.alert_photos (pet_id)
@@ -461,6 +686,8 @@ create table if not exists public.alert_votes (
   created_at timestamptz not null default now(),
   primary key (alert_id, user_id)
 );
+
+alter table public.alert_votes enable row level security;
 
 create index if not exists idx_alert_votes_user_id on public.alert_votes (user_id);
 
@@ -481,18 +708,37 @@ create table if not exists public.neighbor_groups (
   updated_at timestamptz not null default now()
 );
 
+alter table public.neighbor_groups enable row level security;
+
 create index if not exists idx_neighbor_groups_location_geog
   on public.neighbor_groups using gist (location_geog);
 
-drop trigger if exists trg_neighbor_groups_updated_at on public.neighbor_groups;
-create trigger trg_neighbor_groups_updated_at
-  before update on public.neighbor_groups
-  for each row execute function public.set_updated_at();
+do $$
+begin
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_neighbor_groups_updated_at'
+      and c.relname = 'neighbor_groups' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_neighbor_groups_updated_at
+      before update on public.neighbor_groups
+      for each row execute function public.set_updated_at();
+  end if;
 
-drop trigger if exists trg_neighbor_groups_location_geog on public.neighbor_groups;
-create trigger trg_neighbor_groups_location_geog
-  before insert or update of lat, lng on public.neighbor_groups
-  for each row execute function public.sync_location_geog();
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where t.tgname = 'trg_neighbor_groups_location_geog'
+      and c.relname = 'neighbor_groups' and n.nspname = 'public' and not t.tgisinternal
+  ) then
+    create trigger trg_neighbor_groups_location_geog
+      before insert or update of lat, lng on public.neighbor_groups
+      for each row execute function public.sync_location_geog();
+  end if;
+end $$;
 
 create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
@@ -504,6 +750,8 @@ create table if not exists public.chat_messages (
   related_alert_id uuid references public.alerts (id) on delete set null,
   created_at timestamptz not null default now()
 );
+
+alter table public.chat_messages enable row level security;
 
 create index if not exists idx_chat_messages_group_created
   on public.chat_messages (group_id, created_at desc);

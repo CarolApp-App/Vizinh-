@@ -1,9 +1,215 @@
 -- =============================================================================
--- Vizinhô · Migration 004: RPCs, Voting, Lifecycle Check-ins & Admin Report
+-- Vizinhô · Migration 004: Auth Profile RPCs, Area Feeds, Voting & Admin Report
+--
+-- Nota: o Supabase SQL Editor pode exibir um aviso de confirmação por causa
+-- dos comandos `DELETE` dentro das funções `resolve_alert`, `resolve_pet` e
+-- `vote_alert` (necessários para apagar o aviso ao marcar como resolvido).
+-- Esses comandos NÃO são executados ao rodar a migration.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. Visible Alerts Feed (same area & not expired, OR authored by current user)
+-- 1. Account & Profile RPCs (Primeiro Nome + E-mail + Telefone)
+-- -----------------------------------------------------------------------------
+create or replace function public.get_my_profile()
+returns table (
+  id uuid,
+  first_name text,
+  name text,
+  email text,
+  phone text,
+  phone_digits text,
+  initials text,
+  neighborhood text,
+  base_street text,
+  radius_meters integer,
+  lat double precision,
+  lng double precision,
+  notifications jsonb,
+  emergency_contacts jsonb,
+  is_complete boolean,
+  is_admin boolean,
+  registered_at timestamptz,
+  updated_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select
+    p.id,
+    p.first_name,
+    p.name,
+    p.email,
+    p.phone,
+    p.phone_digits,
+    p.initials,
+    p.neighborhood,
+    p.base_street,
+    p.radius_meters,
+    p.lat,
+    p.lng,
+    p.notifications,
+    p.emergency_contacts,
+    public.has_complete_profile() as is_complete,
+    public.is_admin_user() as is_admin,
+    p.registered_at,
+    p.updated_at
+  from public.profiles p
+  where p.id = auth.uid();
+$$;
+
+create or replace function public.register_or_update_profile(
+  p_first_name text,
+  p_email text,
+  p_phone text,
+  p_neighborhood text default '',
+  p_base_street text default '',
+  p_radius_meters integer default 1000,
+  p_lat double precision default null,
+  p_lng double precision default null,
+  p_notifications jsonb default null,
+  p_emergency_contacts jsonb default null
+)
+returns table (
+  id uuid,
+  first_name text,
+  name text,
+  email text,
+  phone text,
+  phone_digits text,
+  initials text,
+  neighborhood text,
+  base_street text,
+  radius_meters integer,
+  lat double precision,
+  lng double precision,
+  notifications jsonb,
+  emergency_contacts jsonb,
+  is_complete boolean,
+  is_admin boolean,
+  registered_at timestamptz,
+  updated_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_auth_email text;
+  v_first_name text := btrim(coalesce(p_first_name, ''));
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_phone text := btrim(coalesce(p_phone, ''));
+  v_digits text := public.normalize_phone_br(v_phone);
+  v_radius integer := case when p_radius_meters in (500, 1000, 3000) then p_radius_meters else 1000 end;
+begin
+  if v_uid is null then
+    raise exception 'Usuário não autenticado.' using errcode = '42501';
+  end if;
+
+  if length(v_first_name) < 2 then
+    raise exception 'Informe seu primeiro nome (mínimo 2 letras).' using errcode = '22023';
+  end if;
+
+  if length(v_digits) < 10 then
+    raise exception 'Informe um telefone válido com DDD.' using errcode = '22023';
+  end if;
+
+  -- Prefer the verified auth.users email whenever present
+  select lower(btrim(coalesce(u.email, '')))
+    into v_auth_email
+  from auth.users u
+  where u.id = v_uid;
+
+  if coalesce(v_auth_email, '') <> '' then
+    v_email := v_auth_email;
+  end if;
+
+  if v_email !~* '^[^\s@]+@[^\s@]+\.[^\s@]+$' then
+    raise exception 'Informe um e-mail válido.' using errcode = '22023';
+  end if;
+
+  -- Reject ADM phone spoofing
+  if v_digits = '41987793974' and not public.is_admin_user() then
+    raise exception 'Este número de telefone é reservado ao administrador verificado.' using errcode = '42501';
+  end if;
+
+  -- Reject phone already belonging to another registered profile
+  if exists (
+    select 1 from public.profiles pr
+    where pr.phone_digits = v_digits and pr.id <> v_uid
+  ) then
+    raise exception 'Este telefone já está cadastrado em outra conta.' using errcode = '23505';
+  end if;
+
+  insert into public.profiles (
+    id,
+    first_name,
+    name,
+    email,
+    phone,
+    initials,
+    neighborhood,
+    base_street,
+    radius_meters,
+    lat,
+    lng,
+    notifications,
+    emergency_contacts,
+    registered_at
+  )
+  values (
+    v_uid,
+    v_first_name,
+    v_first_name,
+    v_email,
+    v_phone,
+    public.compute_initials(v_first_name),
+    btrim(coalesce(p_neighborhood, '')),
+    btrim(coalesce(p_base_street, '')),
+    v_radius,
+    p_lat,
+    p_lng,
+    coalesce(p_notifications, jsonb_build_object(
+      'seguranca', true,
+      'sos', true,
+      'pets', true,
+      'obras', true,
+      'clima', true,
+      'servicos', true
+    )),
+    coalesce(p_emergency_contacts, '[]'::jsonb),
+    now()
+  )
+  on conflict (id) do update
+    set
+      first_name = excluded.first_name,
+      name = excluded.name,
+      email = excluded.email,
+      phone = excluded.phone,
+      initials = excluded.initials,
+      neighborhood = case
+        when btrim(coalesce(p_neighborhood, '')) <> '' then excluded.neighborhood
+        else public.profiles.neighborhood
+      end,
+      base_street = case
+        when btrim(coalesce(p_base_street, '')) <> '' then excluded.base_street
+        else public.profiles.base_street
+      end,
+      radius_meters = excluded.radius_meters,
+      lat = coalesce(p_lat, public.profiles.lat),
+      lng = coalesce(p_lng, public.profiles.lng),
+      notifications = coalesce(p_notifications, public.profiles.notifications),
+      emergency_contacts = coalesce(p_emergency_contacts, public.profiles.emergency_contacts),
+      registered_at = coalesce(public.profiles.registered_at, now());
+
+  return query select * from public.get_my_profile();
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 2. Visible Alerts Feed (same area & not expired, OR authored by current user)
 -- -----------------------------------------------------------------------------
 create or replace function public.get_visible_alerts(
   p_category public.alert_category default null
@@ -113,9 +319,7 @@ as $$
   where
     (p_category is null or a.category = p_category)
     and (
-      -- Author ALWAYS sees their own alert until closed/deleted
       a.author_id = auth.uid()
-      -- Neighbors only see non-expired alerts inside their area
       or (
         (a.expires_at is null or a.expires_at > now())
         and public.is_in_user_area(a.location_geog, a.neighborhood)
@@ -125,7 +329,7 @@ as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- 2. Visible Pets Board (same area OR authored by current user)
+-- 3. Visible Pets Board (same area OR authored by current user)
 -- -----------------------------------------------------------------------------
 create or replace function public.get_visible_pets(
   p_species public.pet_species default null,
@@ -228,7 +432,7 @@ as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- 3. Resolve & Delete Helpers (return storage_paths so client removes files)
+-- 4. Resolve & Delete Helpers (return storage_paths so client removes files)
 -- -----------------------------------------------------------------------------
 create or replace function public.resolve_alert(p_alert_id uuid)
 returns text[]
@@ -253,7 +457,6 @@ begin
       using errcode = '42501';
   end if;
 
-  -- Collect all storage paths linked to this alert (or its pet) before cascade delete
   select coalesce(array_agg(distinct s.path), array[]::text[])
     into v_paths
   from (
@@ -268,8 +471,6 @@ begin
       where v_alert.pet_id is not null and ap.pet_id = v_alert.pet_id
   ) s;
 
-  -- Record short-lived deletion tickets so the caller can remove orphaned files
-  -- from the private Storage bucket even if they are a same-area neighbor.
   delete from public.pending_photo_deletions where expires_at <= now();
   if array_length(v_paths, 1) > 0 then
     insert into public.pending_photo_deletions (storage_path, allowed_user_id)
@@ -278,7 +479,6 @@ begin
       set expires_at = now() + interval '15 minutes';
   end if;
 
-  -- Delete linked pet (author only; cascades alert) or just the alert
   if v_alert.pet_id is not null then
     delete from public.pets
     where id = v_alert.pet_id and author_id = auth.uid();
@@ -312,7 +512,6 @@ begin
     raise exception 'Pet não encontrado.' using errcode = 'P0002';
   end if;
 
-  -- Strictly author ONLY for pets
   if v_pet.author_id <> auth.uid() then
     raise exception 'Somente quem cadastrou este pet pode marcar como resolvido.'
       using errcode = '42501';
@@ -339,7 +538,7 @@ end;
 $$;
 
 -- -----------------------------------------------------------------------------
--- 4. Atomic Community Voting RPC (delegates 'resolved' to resolve_alert)
+-- 5. Atomic Community Voting RPC
 -- -----------------------------------------------------------------------------
 create or replace function public.vote_alert(
   p_alert_id uuid,
@@ -375,7 +574,6 @@ begin
   from public.alert_votes
   where alert_id = p_alert_id and user_id = auth.uid();
 
-  -- Toggle off if repeating the same vote
   if v_prev = p_vote then
     delete from public.alert_votes
     where alert_id = p_alert_id and user_id = auth.uid();
@@ -387,7 +585,6 @@ begin
           created_at = now();
   end if;
 
-  -- Recompute denormalized counters from alert_votes (+1 base author vote)
   update public.alerts a
   set
     confirmations = 1 + (
@@ -423,7 +620,7 @@ end;
 $$;
 
 -- -----------------------------------------------------------------------------
--- 5. Lifecycle Check-ins (3 days for Pets, 10 days for Obras)
+-- 6. Lifecycle Check-ins (3 days for Pets, 10 days for Obras)
 -- -----------------------------------------------------------------------------
 create or replace function public.renew_pet_alert(p_pet_id uuid)
 returns void
@@ -520,11 +717,12 @@ as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- 6. Exclusive ADM Report RPC (ONLY verified phone 41987793974)
+-- 7. Exclusive ADM Report RPC (ONLY verified ADM: phone 41987793974 or role='admin')
 -- -----------------------------------------------------------------------------
 create or replace function public.admin_list_profiles()
 returns table (
   id uuid,
+  first_name text,
   name text,
   phone text,
   phone_digits text,
@@ -532,6 +730,7 @@ returns table (
   neighborhood text,
   base_street text,
   radius_meters integer,
+  registered_at timestamptz,
   created_at timestamptz,
   updated_at timestamptz
 )
@@ -549,6 +748,7 @@ begin
   return query
   select
     p.id,
+    p.first_name,
     p.name,
     p.phone,
     p.phone_digits,
@@ -556,6 +756,7 @@ begin
     p.neighborhood,
     p.base_street,
     p.radius_meters,
+    p.registered_at,
     p.created_at,
     p.updated_at
   from public.profiles p
@@ -563,17 +764,21 @@ begin
 end;
 $$;
 
--- Lock down execute privileges on all RPCs
-revoke all on function public.get_visible_alerts(public.alert_category) from public;
-revoke all on function public.get_visible_pets(public.pet_species, public.pet_status) from public;
-revoke all on function public.resolve_alert(uuid) from public;
-revoke all on function public.resolve_pet(uuid) from public;
-revoke all on function public.vote_alert(uuid, public.vote_type) from public;
-revoke all on function public.renew_pet_alert(uuid) from public;
-revoke all on function public.confirm_work_active(uuid) from public;
-revoke all on function public.get_pending_checkins() from public;
-revoke all on function public.admin_list_profiles() from public;
+-- Lock down execute privileges on all RPCs (never grant to anon/public)
+revoke all on function public.get_my_profile() from public, anon;
+revoke all on function public.register_or_update_profile(text, text, text, text, text, integer, double precision, double precision, jsonb, jsonb) from public, anon;
+revoke all on function public.get_visible_alerts(public.alert_category) from public, anon;
+revoke all on function public.get_visible_pets(public.pet_species, public.pet_status) from public, anon;
+revoke all on function public.resolve_alert(uuid) from public, anon;
+revoke all on function public.resolve_pet(uuid) from public, anon;
+revoke all on function public.vote_alert(uuid, public.vote_type) from public, anon;
+revoke all on function public.renew_pet_alert(uuid) from public, anon;
+revoke all on function public.confirm_work_active(uuid) from public, anon;
+revoke all on function public.get_pending_checkins() from public, anon;
+revoke all on function public.admin_list_profiles() from public, anon;
 
+grant execute on function public.get_my_profile() to authenticated;
+grant execute on function public.register_or_update_profile(text, text, text, text, text, integer, double precision, double precision, jsonb, jsonb) to authenticated;
 grant execute on function public.get_visible_alerts(public.alert_category) to authenticated;
 grant execute on function public.get_visible_pets(public.pet_species, public.pet_status) to authenticated;
 grant execute on function public.resolve_alert(uuid) to authenticated;
@@ -585,7 +790,7 @@ grant execute on function public.get_pending_checkins() to authenticated;
 grant execute on function public.admin_list_profiles() to authenticated;
 
 -- -----------------------------------------------------------------------------
--- 7. Realtime Publication (optional — respects RLS automatically in Supabase)
+-- 8. Realtime Publication (respects RLS automatically in Supabase)
 -- -----------------------------------------------------------------------------
 do $$
 begin

@@ -121,11 +121,34 @@ export function formatPhoneBR(raw: string): string {
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
-/** Checks if the user filled the required first name and a valid phone number */
-export function isProfileReadyForAlerts(name: string, phone: string): boolean {
+/** Validates a required email address. */
+export function isValidEmail(raw: string): boolean {
+  const clean = raw.trim();
+  if (!clean) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+}
+
+/** Checks if the user completed mandatory registration: first name, valid email, and phone. */
+export function isUserRegistered(
+  name: string,
+  email: string | undefined,
+  phone: string
+): boolean {
   const cleanName = name.trim();
   const digits = phone.replace(/\D/g, '');
-  return cleanName.length >= 2 && digits.length >= 10;
+  return cleanName.length >= 2 && isValidEmail(email || '') && digits.length >= 10;
+}
+
+/** Checks if the user filled the required first name and a valid phone number */
+export function isProfileReadyForAlerts(
+  name: string,
+  phone: string,
+  email?: string
+): boolean {
+  const cleanName = name.trim();
+  const digits = phone.replace(/\D/g, '');
+  const emailOk = email === undefined ? true : isValidEmail(email);
+  return cleanName.length >= 2 && digits.length >= 10 && emailOk;
 }
 
 export function getInitials(name: string): string {
@@ -155,7 +178,7 @@ export function isAdminPhone(phone: string): boolean {
 export function isValidOptionalEmail(raw: string): boolean {
   const clean = raw.trim();
   if (!clean) return true;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+  return isValidEmail(clean);
 }
 
 /** Returns true only when the current user phone matches the author who posted the pet. */

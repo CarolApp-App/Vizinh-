@@ -50,6 +50,8 @@ import { SplashIntro } from './components/SplashIntro';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ActiveSosModal, SosHoldButton } from './components/SosHoldButton';
 import { HowToUseModal } from './components/HowToUseModal';
+import { NearbyAlertConfirmModal } from './components/NearbyAlertConfirmModal';
+import { AuthOnboardingView } from './components/AuthOnboardingView';
 import { PetsBoard } from './components/PetsBoard';
 import { NeighborsView } from './components/NeighborsView';
 import { ProfileView } from './components/ProfileView';
@@ -62,16 +64,35 @@ import {
   reverseGeocodeNeighborhood,
 } from './utils/geo';
 import {
+  getInitials,
   getNotificationPermissionState,
   isAdminPhone,
   isPetListingAuthor,
   isProfileReadyForAlerts,
+  isUserRegistered,
   MobileNotificationPermission,
   normalizePhoneDigits,
   registerNotificationServiceWorker,
   requestMobileNotificationPermission,
   triggerDeviceNotification,
 } from './utils/notifications';
+import {
+  isSupabaseConfigured,
+  signOutSupabase,
+  supabase,
+} from './lib/supabase';
+import {
+  confirmWorkActiveInSupabase,
+  fetchAdminProfilesFromSupabase,
+  fetchMyProfileFromSupabase,
+  fetchVisibleAlertsFromSupabase,
+  fetchVisiblePetsFromSupabase,
+  publishAlertToSupabase,
+  renewPetInSupabase,
+  resolvePetInSupabase,
+  syncProfileToSupabase,
+  voteAlertInSupabase,
+} from './services/supabaseService';
 
 const STORAGE_KEYS = {
   alerts: 'vizinho_alerts_v1',
@@ -270,6 +291,14 @@ export default function App() {
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [howToUseOpen, setHowToUseOpen] = useState(false);
   const [serviceContactInfo, setServiceContactInfo] = useState<ServiceContactInfo | null>(null);
+  const [incomingAlertForConfirm, setIncomingAlertForConfirm] =
+    useState<AlertItem | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState<string | null>(null);
+  const [authPhone, setAuthPhone] = useState<string | null>(null);
+  const [isServerAdmin, setIsServerAdmin] = useState(false);
+  const [authSessionChecked, setAuthSessionChecked] = useState(!isSupabaseConfigured);
+  const seenRemoteAlertIdsRef = useRef<Set<string>>(new Set());
   const [dismissedCheckinIds, setDismissedCheckinIds] = useState<string[]>([]);
   const [dismissedWorkIds, setDismissedWorkIds] = useState<string[]>([]);
   const [checkinTick, setCheckinTick] = useState(0);
@@ -338,6 +367,166 @@ export default function App() {
       }
     };
   }, []);
+
+  // Restore Supabase Auth session (including Magic Link callback) & hydrate profile
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthSessionChecked(true);
+      return;
+    }
+    let active = true;
+
+    const applySession = async (
+      session: { user?: { id: string; email?: string | null; phone?: string | null } } | null
+    ) => {
+      if (!active) return;
+      const user = session?.user ?? null;
+      setAuthUserId(user?.id ?? null);
+      setAuthEmail(user?.email ?? null);
+      setAuthPhone(user?.phone ?? null);
+
+      if (user?.id) {
+        const { data: remoteProf } = await fetchMyProfileFromSupabase();
+        if (!active) return;
+        if (remoteProf) {
+          setIsServerAdmin(remoteProf.isAdmin);
+          setProfile((prev) => ({
+            ...prev,
+            ...remoteProf.profile,
+            email: user.email || remoteProf.profile.email || prev.email || '',
+          }));
+          if (remoteProf.lat !== null && remoteProf.lng !== null) {
+            setMapCenter({ lat: remoteProf.lat, lng: remoteProf.lng });
+          }
+        }
+      } else {
+        setIsServerAdmin(false);
+      }
+      setAuthSessionChecked(true);
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void applySession(data.session);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      void applySession(session);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load Supabase visible alerts/pets/ADM report & subscribe to Realtime area events
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !authUserId) return;
+    const client = supabase;
+    let active = true;
+
+    const refreshFromSupabase = async (newlyInsertedAlertId?: string) => {
+      const [remoteAlerts, remotePets] = await Promise.all([
+        fetchVisibleAlertsFromSupabase(authUserId),
+        fetchVisiblePetsFromSupabase(),
+      ]);
+      if (!active) return;
+
+      for (const a of remoteAlerts) {
+        if (!newlyInsertedAlertId) {
+          seenRemoteAlertIdsRef.current.add(a.id);
+        }
+      }
+
+      setAlerts(remoteAlerts);
+      setPets(remotePets);
+
+      // Show confirmation pop-up + notification ONLY to OTHER users in the same area
+      if (newlyInsertedAlertId) {
+        const incoming = remoteAlerts.find((a) => a.id === newlyInsertedAlertId);
+        if (
+          incoming &&
+          incoming.authorId !== authUserId &&
+          !seenRemoteAlertIdsRef.current.has(incoming.id)
+        ) {
+          seenRemoteAlertIdsRef.current.add(incoming.id);
+          setIncomingAlertForConfirm(incoming);
+          const catMeta = CATEGORY_META[incoming.category];
+          const title = incoming.isSos
+            ? 'SOS Vizinhô · Emergência próxima'
+            : `Vizinhô · ${catMeta.shortLabel}: ${incoming.subcategory}`;
+          const body = `${incoming.title} — ${incoming.streetName}`;
+          showPushBanner({
+            title,
+            body,
+            color: incoming.isSos ? '#EF4444' : catMeta.color,
+            alertId: incoming.id,
+            isSos: incoming.isSos,
+          });
+          const prefKey: keyof NotificationPrefs = incoming.isSos
+            ? 'sos'
+            : incoming.category;
+          if (profile.notifications[prefKey]) {
+            void triggerDeviceNotification({
+              title,
+              body,
+              tag: incoming.id,
+              isSos: incoming.isSos,
+            });
+          }
+        }
+      }
+
+      if (isServerAdmin || (authPhone && isAdminPhone(authPhone))) {
+        const adminList = await fetchAdminProfilesFromSupabase();
+        if (active && adminList.length > 0) {
+          setRegisteredProfiles(adminList);
+        }
+      }
+    };
+
+    void refreshFromSupabase();
+
+    const channel = client
+      .channel(`vizinho-area-${authUserId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'alerts' },
+        (payload) => {
+          const newId = (payload.new as { id?: string; author_id?: string })?.id;
+          const authorId = (payload.new as { author_id?: string })?.author_id;
+          // Refresh everyone's map/feed; only notify/prompt OTHER users (never the creator)
+          void refreshFromSupabase(authorId && authorId !== authUserId ? newId : undefined);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'alerts' },
+        () => {
+          void refreshFromSupabase();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'alerts' },
+        () => {
+          void refreshFromSupabase();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pets' },
+        () => {
+          void refreshFromSupabase();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, [authUserId, authPhone, isServerAdmin, profile.notifications, showPushBanner]);
 
   // Auto-expire non-pet alerts from other neighbors after 12h (keep author's own until closed)
   useEffect(() => {
@@ -645,37 +834,6 @@ export default function App() {
     [profile.name, profile.phone, showToast]
   );
 
-  const notifyNewAlert = useCallback(
-    (alert: AlertItem) => {
-      const catMeta = CATEGORY_META[alert.category];
-      const title = alert.isSos
-        ? 'SOS Vizinhô · Emergência próxima'
-        : `Vizinhô · ${catMeta.shortLabel}: ${alert.subcategory}`;
-      const body = `${alert.title} — ${alert.streetName}`;
-
-      showPushBanner({
-        title,
-        body,
-        color: alert.isSos ? '#EF4444' : catMeta.color,
-        alertId: alert.id,
-        isSos: alert.isSos,
-      });
-
-      const prefKey: keyof NotificationPrefs = alert.isSos
-        ? 'sos'
-        : alert.category;
-      if (profile.notifications[prefKey]) {
-        void triggerDeviceNotification({
-          title,
-          body,
-          tag: alert.id,
-          isSos: alert.isSos,
-        });
-      }
-    },
-    [profile.notifications, showPushBanner]
-  );
-
   const handleOpenCreate = (cat: AlertCategory | null = null) => {
     if (!requireProfile()) return;
     setCreateInitialCategory(cat);
@@ -687,17 +845,55 @@ export default function App() {
       setCreateOpen(false);
       return;
     }
-    setAlerts((prev) => [newAlert, ...prev]);
-    if (newPet) {
-      setPets((prev) => [newPet, ...prev]);
-      showToast(`${newPet.name} publicado no mural de Pets e no mapa.`);
+    const authoredAlert: AlertItem = {
+      ...newAlert,
+      authorId: authUserId ?? newAlert.authorId,
+    };
+    const authoredPet: PetListing | undefined = newPet
+      ? { ...newPet, authorId: authUserId ?? newPet.authorId }
+      : undefined;
+
+    setAlerts((prev) => [authoredAlert, ...prev]);
+    if (authoredPet) {
+      setPets((prev) => [authoredPet, ...prev]);
+      showToast(`${authoredPet.name} publicado no mural de Pets e no mapa.`);
     } else {
       showToast('Alerta publicado para os vizinhos próximos.');
     }
-    notifyNewAlert(newAlert);
-    setSelectedAlertId(newAlert.id);
+    // Icon appears immediately on creator's map & feed; NO confirmation pop-up for the creator.
+    // Other users in the same area receive the confirmation pop-up via Supabase Realtime.
+    setSelectedAlertId(authoredAlert.id);
     setCategoryFilter('todos');
     setActiveTab('inicio');
+
+    if (isSupabaseConfigured && authUserId) {
+      void publishAlertToSupabase(authUserId, authoredAlert, authoredPet).then(
+        (res) => {
+          if (res.error) {
+            showToast(`Não foi possível sincronizar agora: ${res.error}`);
+          } else if (res.alertId) {
+            seenRemoteAlertIdsRef.current.add(res.alertId);
+            setAlerts((prev) =>
+              prev.map((a) =>
+                a.id === authoredAlert.id
+                  ? { ...a, id: res.alertId!, petId: res.petId ?? a.petId }
+                  : a
+              )
+            );
+            setSelectedAlertId((curr) =>
+              curr === authoredAlert.id ? res.alertId! : curr
+            );
+            if (authoredPet && res.petId) {
+              setPets((prev) =>
+                prev.map((p) =>
+                  p.id === authoredPet.id ? { ...p, id: res.petId! } : p
+                )
+              );
+            }
+          }
+        }
+      );
+    }
 
     if (
       newAlert.category === 'servicos' &&
@@ -720,7 +916,13 @@ export default function App() {
 
   const canResolveAlert = useCallback(
     (alert: AlertItem): boolean => {
+      if (typeof alert.canResolve === 'boolean') {
+        return alert.canResolve;
+      }
       if (alert.category !== 'pets' && !alert.petId) return true;
+      if (authUserId && alert.authorId) {
+        return alert.authorId === authUserId;
+      }
       if (alert.petId) {
         const linkedPet = pets.find((p) => p.id === alert.petId);
         if (linkedPet) {
@@ -735,7 +937,7 @@ export default function App() {
         profile.phone
       );
     },
-    [pets, profile.phone]
+    [authUserId, pets, profile.phone]
   );
 
   const handleVoteAlert = (
@@ -765,6 +967,9 @@ export default function App() {
         notifiedWorkCheckinRef.current.delete(id);
       }
 
+      if (isSupabaseConfigured && authUserId) {
+        void voteAlertInSupabase(id, 'resolved');
+      }
       if (target.petId) {
         const petId = target.petId;
         setPets((prev) => prev.filter((p) => p.id !== petId));
@@ -777,6 +982,10 @@ export default function App() {
         showToast('Obrigado! Alerta resolvido e removido.');
       }
       return;
+    }
+
+    if (isSupabaseConfigured && authUserId) {
+      void voteAlertInSupabase(id, vote);
     }
 
     setAlerts((prev) =>
@@ -838,6 +1047,7 @@ export default function App() {
       authorName: `${firstName} (você)`,
       authorInitials: profile.initials || '?',
       createdByPhone: normalizePhoneDigits(profile.phone),
+      authorId: authUserId ?? undefined,
       location: { x: 50, y: 48, lat: sosPos.lat, lng: sosPos.lng },
       confirmations: 1,
       stillActiveVotes: 1,
@@ -846,15 +1056,31 @@ export default function App() {
     };
 
     setAlerts((prev) => [sosAlert, ...prev]);
-    notifyNewAlert(sosAlert);
+    // Creator sees SOS icon & active SOS control modal directly; no neighbor confirm pop-up
     setActiveSosAlertId(sosId);
     setSelectedAlertId(sosId);
     setSosModalOpen(true);
     setActiveTab('inicio');
+
+    if (isSupabaseConfigured && authUserId) {
+      void publishAlertToSupabase(authUserId, sosAlert).then((res) => {
+        if (res.alertId) {
+          seenRemoteAlertIdsRef.current.add(res.alertId);
+          setAlerts((prev) =>
+            prev.map((a) => (a.id === sosId ? { ...a, id: res.alertId! } : a))
+          );
+          setActiveSosAlertId((curr) => (curr === sosId ? res.alertId! : curr));
+          setSelectedAlertId((curr) => (curr === sosId ? res.alertId! : curr));
+        }
+      });
+    }
   };
 
   const handleResolveSos = () => {
     if (activeSosAlertId) {
+      if (isSupabaseConfigured && authUserId) {
+        void voteAlertInSupabase(activeSosAlertId, 'resolved');
+      }
       setAlerts((prev) => prev.filter((a) => a.id !== activeSosAlertId));
       setSelectedAlertId((curr) => (curr === activeSosAlertId ? null : curr));
     }
@@ -905,6 +1131,9 @@ export default function App() {
       return;
     }
 
+    if (isSupabaseConfigured && authUserId) {
+      void resolvePetInSupabase(petId);
+    }
     const removedIds = new Set(
       alerts.filter((a) => a.petId === petId).map((a) => a.id)
     );
@@ -971,6 +1200,9 @@ export default function App() {
       };
       return [recreated, ...prev];
     });
+    if (isSupabaseConfigured && authUserId) {
+      void renewPetInSupabase(petId);
+    }
     notifiedCheckinRef.current.delete(petId);
     showToast(
       `Aviso de ${targetPet?.name || 'seu pet'} renovado por mais 3 dias.`
@@ -997,11 +1229,17 @@ export default function App() {
           : a
       )
     );
+    if (isSupabaseConfigured && authUserId) {
+      void confirmWorkActiveInSupabase(alertId);
+    }
     notifiedWorkCheckinRef.current.delete(alertId);
     showToast('Obra confirmada como ativa. Nova verificação em 10 dias.');
   };
 
   const handleConfirmWorkFinished = (alertId: string) => {
+    if (isSupabaseConfigured && authUserId) {
+      void voteAlertInSupabase(alertId, 'resolved');
+    }
     setAlerts((prev) => prev.filter((a) => a.id !== alertId));
     setSelectedAlertId((curr) => (curr === alertId ? null : curr));
     notifiedWorkCheckinRef.current.delete(alertId);
@@ -1018,19 +1256,28 @@ export default function App() {
     const next = { ...profile, radiusMeters };
     setProfile(next);
     setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
+    if (isSupabaseConfigured && authUserId) {
+      void syncProfileToSupabase(authUserId, next, mapCenter);
+    }
     showToast(
       `Raio atualizado para ${radiusMeters >= 1000 ? `${radiusMeters / 1000} km` : `${radiusMeters} m`}.`
     );
   };
 
   const handleToggleNotification = (key: keyof NotificationPrefs) => {
-    setProfile((prev) => ({
-      ...prev,
-      notifications: {
-        ...prev.notifications,
-        [key]: !prev.notifications[key],
-      },
-    }));
+    setProfile((prev) => {
+      const next = {
+        ...prev,
+        notifications: {
+          ...prev.notifications,
+          [key]: !prev.notifications[key],
+        },
+      };
+      if (isSupabaseConfigured && authUserId) {
+        void syncProfileToSupabase(authUserId, next, mapCenter);
+      }
+      return next;
+    });
   };
 
   const handleSaveProfile = (updates: Partial<UserProfile>) => {
@@ -1038,7 +1285,111 @@ export default function App() {
     setProfile(next);
     setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
     setHighlightProfileForm(false);
+    if (isSupabaseConfigured && authUserId) {
+      void syncProfileToSupabase(authUserId, next, mapCenter).then(({ data, error }) => {
+        if (error) {
+          showToast(`Não foi possível atualizar no servidor: ${error}`);
+          return;
+        }
+        if (data) {
+          setIsServerAdmin(data.isAdmin);
+        }
+      });
+    }
     showToast('Perfil salvo com sucesso.');
+  };
+
+  const handleCompleteLocalOnboarding = (data: {
+    firstName: string;
+    email: string;
+    phone: string;
+  }) => {
+    const next: UserProfile = {
+      ...profile,
+      name: data.firstName,
+      email: data.email,
+      phone: data.phone,
+      initials: getInitials(data.firstName),
+    };
+    setProfile(next);
+    setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
+    setActiveTab('inicio');
+    showToast(`Bem-vindo(a), ${data.firstName}!`);
+  };
+
+  const handleSupabaseAuthenticated = (
+    userId: string,
+    verifiedEmail: string,
+    pendingRegistration?: { firstName: string; email: string; phone: string }
+  ) => {
+    setAuthUserId(userId);
+    setAuthEmail(verifiedEmail);
+
+    const candidate: UserProfile = pendingRegistration
+      ? {
+          ...profile,
+          name: pendingRegistration.firstName,
+          email: verifiedEmail,
+          phone: pendingRegistration.phone,
+          initials: getInitials(pendingRegistration.firstName),
+        }
+      : {
+          ...profile,
+          email: verifiedEmail,
+        };
+
+    if (pendingRegistration) {
+      setProfile(candidate);
+      setRegisteredProfiles((list) => upsertRegisteredProfile(list, candidate));
+      void syncProfileToSupabase(userId, candidate, mapCenter).then(({ data, error }) => {
+        if (error) {
+          showToast(error);
+          return;
+        }
+        if (data) {
+          setIsServerAdmin(data.isAdmin);
+          setProfile((prev) => ({ ...prev, ...data.profile }));
+        }
+      });
+    } else {
+      void fetchMyProfileFromSupabase().then(({ data }) => {
+        if (data) {
+          setIsServerAdmin(data.isAdmin);
+          setProfile((prev) => ({
+            ...prev,
+            ...data.profile,
+            email: verifiedEmail || data.profile.email || prev.email || '',
+          }));
+        }
+      });
+    }
+
+    setActiveTab('inicio');
+    showToast('Acesso confirmado! Bem-vindo(a) ao Vizinhô.');
+  };
+
+  const handleSignOut = () => {
+    const finishSignOut = () => {
+      setAuthUserId(null);
+      setAuthEmail(null);
+      setAuthPhone(null);
+      setIsServerAdmin(false);
+      setProfile({
+        ...INITIAL_USER,
+        name: '',
+        email: '',
+        phone: '',
+        initials: '?',
+      });
+      setActiveTab('inicio');
+      showToast('Você saiu da sua conta.');
+    };
+
+    if (isSupabaseConfigured) {
+      void signOutSupabase().then(finishSignOut);
+    } else {
+      finishSignOut();
+    }
   };
 
   const handleRequestNotificationPermission = () => {
@@ -1092,6 +1443,65 @@ export default function App() {
     { id: 'vizinhos', label: 'Vizinhos', icon: <Users size={21} /> },
     { id: 'perfil', label: 'Perfil', icon: <User size={21} /> },
   ];
+
+  const isRegistered = isUserRegistered(profile.name, profile.email, profile.phone);
+  const needsOnboarding = isSupabaseConfigured
+    ? !authUserId || !isRegistered
+    : !isRegistered;
+
+  if (!authSessionChecked) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121315] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-[#0F766E]/25 border-t-[#0F766E] animate-spin" />
+        {showSplash && <SplashIntro onFinish={handleFinishSplash} />}
+      </div>
+    );
+  }
+
+  if (needsOnboarding) {
+    return (
+      <>
+        <AuthOnboardingView
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          initialName={profile.name}
+          initialEmail={authEmail || profile.email || ''}
+          initialPhone={profile.phone}
+          registeredProfiles={registeredProfiles}
+          onCompleteLocal={handleCompleteLocalOnboarding}
+          hasAuthenticatedSession={Boolean(authUserId)}
+          onCompleteExistingSession={async (data) => {
+            if (!authUserId) return 'Sessão expirada. Entre novamente.';
+            const next: UserProfile = {
+              ...profile,
+              name: data.firstName,
+              email: authEmail || data.email,
+              phone: data.phone,
+              initials: getInitials(data.firstName),
+            };
+            const { data: saved, error } = await syncProfileToSupabase(
+              authUserId,
+              next,
+              mapCenter
+            );
+            if (error) return error;
+            if (saved) {
+              setIsServerAdmin(saved.isAdmin);
+              setProfile((prev) => ({ ...prev, ...saved.profile }));
+            } else {
+              setProfile(next);
+            }
+            setRegisteredProfiles((list) => upsertRegisteredProfile(list, next));
+            setActiveTab('inicio');
+            showToast(`Cadastro concluído! Bem-vindo(a), ${data.firstName}.`);
+            return null;
+          }}
+          onSupabaseAuthenticated={handleSupabaseAuthenticated}
+        />
+        {showSplash && <SplashIntro onFinish={handleFinishSplash} />}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#121212] text-[#111827] dark:text-[#F5F6F7] transition-colors duration-200 flex flex-col">
@@ -1379,7 +1789,11 @@ export default function App() {
           <ProfileView
             profile={profile}
             registeredProfiles={
-              isAdminPhone(profile.phone) ? registeredProfiles : []
+              (isSupabaseConfigured
+                ? isServerAdmin
+                : isAdminPhone(profile.phone))
+                ? registeredProfiles
+                : []
             }
             isDark={isDark}
             highlightProfileForm={highlightProfileForm}
@@ -1392,6 +1806,11 @@ export default function App() {
             onChangeRadius={handleChangeRadius}
             onToggleNotification={handleToggleNotification}
             alertsInsideRadiusCount={alertsInsideRadius.length}
+            authUserId={authUserId}
+            authEmail={authEmail}
+            authPhone={authPhone}
+            isServerAdmin={isServerAdmin}
+            onSignOut={handleSignOut}
           />
         )}
       </main>
@@ -1522,6 +1941,42 @@ export default function App() {
         onClose={() => setServiceContactInfo(null)}
       />
 
+      {/* Incoming Alert Confirmation Pop-up (ONLY for OTHER users in same area) */}
+      <NearbyAlertConfirmModal
+        alert={
+          !showSplash &&
+          !serviceContactInfo &&
+          !createOpen &&
+          !sosModalOpen &&
+          !howToUseOpen &&
+          incomingAlertForConfirm &&
+          incomingAlertForConfirm.authorId !== authUserId &&
+          !isAlertByUser(incomingAlertForConfirm, profile.phone)
+            ? incomingAlertForConfirm
+            : null
+        }
+        canResolve={
+          incomingAlertForConfirm
+            ? canResolveAlert(incomingAlertForConfirm)
+            : false
+        }
+        onConfirm={(alertId) => {
+          handleVoteAlert(alertId, 'confirm');
+          setIncomingAlertForConfirm(null);
+          showToast('Obrigado por confirmar este alerta na sua área.');
+        }}
+        onResolve={(alertId) => {
+          handleVoteAlert(alertId, 'resolved');
+          setIncomingAlertForConfirm(null);
+        }}
+        onViewOnMap={(alertId) => {
+          setSelectedAlertId(alertId);
+          setActiveTab('inicio');
+          setIncomingAlertForConfirm(null);
+        }}
+        onDismiss={() => setIncomingAlertForConfirm(null)}
+      />
+
       {/* Lost Pet 3-Day Check-in Pop-up (only for the author of the alert) */}
       <PetCheckinModal
         pet={
@@ -1529,7 +1984,8 @@ export default function App() {
           !serviceContactInfo &&
           !createOpen &&
           !sosModalOpen &&
-          !howToUseOpen
+          !howToUseOpen &&
+          !incomingAlertForConfirm
             ? petDueForCheckin
             : null
         }
@@ -1546,6 +2002,7 @@ export default function App() {
           !createOpen &&
           !sosModalOpen &&
           !howToUseOpen &&
+          !incomingAlertForConfirm &&
           !petDueForCheckin
             ? workDueForCheckin
             : null
