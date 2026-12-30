@@ -22,11 +22,7 @@ import {
   SERVICE_TYPE_META,
   ServiceType,
 } from '../types/vizinho';
-import {
-  NEIGHBORHOOD_STREETS,
-  SAMPLE_UPLOAD_OPTIONS,
-  STREET_COORDS,
-} from '../data/mockData';
+import { SAMPLE_UPLOAD_OPTIONS, STREET_COORDS } from '../data/mockData';
 import { CategoryIcon } from '../utils/formatters';
 import { fuzzPublicLocation, LatLngPoint, offsetLatLng } from '../utils/geo';
 
@@ -55,13 +51,12 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
   onClose,
   onPublishAlert,
 }) => {
-  const safeDefaultStreet = defaultStreet || NEIGHBORHOOD_STREETS[0];
   const [step, setStep] = useState<1 | 2>(1);
   const [category, setCategory] = useState<AlertCategory>('seguranca');
   const [subcategory, setSubcategory] = useState<string>('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [street, setStreet] = useState(safeDefaultStreet);
+  const [street, setStreet] = useState('');
   const [photoUrl, setPhotoUrl] = useState<string>('');
 
   // Pet-specific fields
@@ -73,7 +68,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
   const [collarInfo, setCollarInfo] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Service-specific fields (Água, Luz, Internet -> Operadora -> Endereço -> Detalhes opcionais)
+  // Service-specific fields (Água, Luz, Internet -> Operadora -> Rua opcional -> Detalhes opcionais)
   const [serviceType, setServiceType] = useState<ServiceType | null>(null);
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [customProviderName, setCustomProviderName] = useState('');
@@ -94,8 +89,8 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
     setServiceType(null);
     setSelectedProviderId(null);
     setCustomProviderName('');
-    setServiceAddress(defaultStreet || '');
-    setStreet(safeDefaultStreet);
+    setServiceAddress('');
+    setStreet('');
     if (initialCategory) {
       setCategory(initialCategory);
       setSubcategory(CATEGORY_META[initialCategory].subcategories[0]);
@@ -103,7 +98,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
     } else {
       setStep(1);
     }
-  }, [open, initialCategory, defaultStreet, safeDefaultStreet]);
+  }, [open, initialCategory, defaultStreet]);
 
   if (!open) return null;
 
@@ -125,7 +120,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
       setServiceType(null);
       setSelectedProviderId(null);
       setCustomProviderName('');
-      setServiceAddress(defaultStreet || '');
+      setServiceAddress('');
     }
     setPhotoUrl('');
     setFormError(null);
@@ -173,14 +168,16 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         setFormError('Informe o nome da operadora.');
         return;
       }
-      if (serviceAddress.trim().length < 3) {
-        setFormError('Informe o endereço ou rua com problema.');
-        return;
-      }
     }
 
-    const resolvedStreet = isService ? serviceAddress.trim() : street;
-    const baseCoord = STREET_COORDS[resolvedStreet] ?? { x: 50, y: 48, dist: 250 };
+    const typedStreet = (isService ? serviceAddress : street).trim();
+    const resolvedStreet =
+      typedStreet.length >= 2
+        ? typedStreet
+        : neighborhood.trim()
+          ? `Região de ${neighborhood.trim()}`
+          : 'Área aproximada';
+    const baseCoord = STREET_COORDS[typedStreet] ?? { x: 50, y: 48, dist: 250 };
     // Subtle random jitter around the user's general area so pins don't overlap identically
     const jitterX = Math.max(14, Math.min(86, baseCoord.x + (Math.random() - 0.5) * 6));
     const jitterY = Math.max(16, Math.min(84, baseCoord.y + (Math.random() - 0.5) * 6));
@@ -558,8 +555,12 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
                   {activeServiceMeta && selectedProvider && (
                     <div className="space-y-4 animate-sheet-in">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                          Localização do endereço com problema *
+                        <label
+                          htmlFor="service-street-input"
+                          className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                        >
+                          Nome da rua do alerta{' '}
+                          <span className="font-normal text-slate-400">(opcional)</span>
                         </label>
                         <div className="relative">
                           <MapPin
@@ -567,38 +568,20 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
                             className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#0F766E]"
                           />
                           <input
+                            id="service-street-input"
                             type="text"
                             value={serviceAddress}
                             onChange={(e) => {
                               setServiceAddress(e.target.value);
                               setFormError(null);
                             }}
-                            placeholder="Ex: Rua Harmonia (próximo à praça)"
+                            placeholder="Digite o nome da rua (sem número da casa)"
                             className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                           />
                         </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                          Por privacidade, informe apenas a rua ou ponto de referência (sem número da casa).
+                          Por privacidade, nunca informe o número da sua casa.
                         </p>
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          {NEIGHBORHOOD_STREETS.slice(0, 4).map((st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => {
-                                setServiceAddress(st);
-                                setFormError(null);
-                              }}
-                              className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                                serviceAddress === st
-                                  ? 'bg-[#0F766E] text-white'
-                                  : 'bg-slate-100 dark:bg-white/8 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/14'
-                              }`}
-                            >
-                              {st}
-                            </button>
-                          ))}
-                        </div>
                       </div>
 
                       {/* 4. Optional Details for Neighbors */}
@@ -752,27 +735,28 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
                     </div>
                   )}
 
-                  {/* Street selector (privacy-safe GPS mock) */}
+                  {/* Free-text optional street name (no preset options) */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Localização aproximada (GPS detectado)
+                    <label
+                      htmlFor="alert-street-input"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      Nome da rua do alerta{' '}
+                      <span className="font-normal text-slate-400">(opcional)</span>
                     </label>
                     <div className="relative">
                       <MapPin
                         size={16}
                         className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#0F766E]"
                       />
-                      <select
+                      <input
+                        id="alert-street-input"
+                        type="text"
                         value={street}
                         onChange={(e) => setStreet(e.target.value)}
-                        className="w-full min-h-[42px] pl-10 pr-3 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                      >
-                        {NEIGHBORHOOD_STREETS.map((st) => (
-                          <option key={st} value={st}>
-                            {st} — {neighborhood}
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="Digite o nome da rua (sem número da casa)"
+                        className="w-full min-h-[42px] pl-10 pr-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#25272A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                      />
                     </div>
                   </div>
 
